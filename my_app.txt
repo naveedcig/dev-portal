@@ -1,0 +1,4315 @@
+import express from 'express';
+import session from 'express-session'; // Corrected import for express-session
+import multer from 'multer';
+import path from 'path';
+import { Client } from 'ssh2';
+import bodyParser from 'body-parser';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import crypto from 'crypto'; // For generating unique IDs for servers
+
+const app = express();
+const PORT = 3050;
+
+// --- In-memory Data Stores (for simplicity) ---
+// In a real application, these would be persisted in a database (e.g., Firestore)
+const userFilePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'users.json');
+
+function loadUsers() {
+  try {
+    if (fs.existsSync(userFilePath)) {
+      const data = fs.readFileSync(userFilePath, 'utf8');
+      return JSON.parse(data);
+    }
+  } catch (err) {
+    console.error('Error loading users:', err);
+  }
+  return [];
+}
+
+function saveUsers(users) {
+  try {
+    fs.writeFileSync(userFilePath, JSON.stringify(users, null, 2));
+  } catch (err) {
+    console.error('Error saving users:', err);
+  }
+}
+let users = loadUsers();
+//const users = [
+//  { username: 'admin', password: 'Admin12#' },
+//  { username: 'arshad', password: 'Arshad12#' },
+//  { username: 'saqib', password: 'Saqib12#' },
+//  { username: 'atiub', password: 'Atiub12#' },
+//  { username: 'babar', password: 'Babar12#' },
+//  { username: 'asad', password: 'Asad12#' },
+//];
+
+//-------JSON-based persistence------- for remoteservers
+const serverFilePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'remoteServers.json');
+
+function loadServers() {
+  try {
+    if (fs.existsSync(serverFilePath)) {
+      const data = fs.readFileSync(serverFilePath, 'utf8');
+      return JSON.parse(data);
+    }
+  } catch (err) {
+    console.error('Error loading servers:', err);
+  }
+  return [];
+}
+
+function saveServers(servers) {
+  try {
+    fs.writeFileSync(serverFilePath, JSON.stringify(servers, null, 2));
+  } catch (err) {
+    console.error('Error saving servers:', err);
+  }
+}
+
+let remoteServers = loadServers();
+
+//const remoteServers = [
+  // Initial default server
+  // Changed 'baseDir' to 'envScript'
+  //  { id: crypto.randomUUID(), name: 'PROD LIVE (125)', host: '192.168.100.125', username: 'oracle', password: 'oracle123', envScript: '/u01/oracle/PROD/EBSapps.env run', appsPassword: 'apps', port: 2255 },
+   // { id: crypto.randomUUID(), name: 'ZU LIVE (51)', host: '192.168.100.51', username: 'oracle', password: 'oracle123', envScript: '/u02/oracle/PROD/EBSapps.env run', appsPassword: 'apps', port: 2255 },
+   // { id: crypto.randomUUID(), name: 'MEM LIVE (38)', host: '192.168.100.38', username: 'oracle', password: 'oracle', envScript: '/u01/oracle/PROD/EBSapps.env run', appsPassword: 'apps', port: 2255 },
+   // { id: crypto.randomUUID(), name: 'PROD TEST (194)', host: '192.168.100.194', username: 'oracle', password: 'oracle123', envScript: '/u02/oracle/PROD/EBSapps.env run', appsPassword: 'welcome', port: 2255 },
+   // { id: crypto.randomUUID(), name: 'ZU TEST (104)', host: '192.168.100.104', username: 'oracle', password: 'oracle123', envScript: '/u02/oracle/PROD/EBSapps.env run', appsPassword: 'apps', port: 22 },
+//];
+
+// Define common module directories. These should be relative to the server's baseDir.
+// The full path will be constructed dynamically.
+//const moduleDirectories = [
+//  { id: 'forms-us', name: 'AU Forms', relativePath: 'au/12.0.0/forms/US' },
+//  { id: 'inv-forms-us', name: 'INV Forms', relativePath: 'inv/12.0.0/forms/US' },
+//  { id: 'reports-us', name: 'AU Reports', relativePath: 'au/12.0.0/reports/US' },
+//  { id: 'ap-forms-us', name: 'AP Forms', relativePath: 'ap/12.0.0/forms/US' },
+//  { id: 'ap-reports-us', name: 'AP Reports', relativePath: 'ap/12.0.0/reports/US' },
+//];
+const moduleDirFilePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data', 'moduleDirectories.json');
+
+function loadModuleDirs() {
+  try {
+    if (fs.existsSync(moduleDirFilePath)) {
+      const data = fs.readFileSync(moduleDirFilePath, 'utf8');
+      return JSON.parse(data);
+    }
+  } catch (err) {
+    console.error('Error loading module directories:', err);
+  }
+  return [];
+}
+
+function saveModuleDirs(dirs) {
+  try {
+    fs.writeFileSync(moduleDirFilePath, JSON.stringify(dirs, null, 2));
+  } catch (err) {
+    console.error('Error saving module directories:', err);
+  }
+}
+
+let moduleDirectories = loadModuleDirs();
+
+// Define preset source and destination paths for radio buttons (Moved to server-side)
+// These arrays will be passed to the render function for dynamic HTML generation
+const serverCompileSourcePaths = [
+  { name: 'AU TOP', relativePath: 'au/12.0.0/forms/US' },
+  // Add more source paths as needed
+];
+
+const serverCompileDestPaths = [
+  { name: 'AP Forms', relativePath: 'ap/12.0.0/forms/US' }, // Corrected for reports
+  { name: 'INV Forms', relativePath: 'inv/12.0.0/forms/US' },
+  { name: 'AR Forms', relativePath: 'ar/12.0.0/forms/US' },
+  { name: 'GL Forms', relativePath: 'gl/12.0.0/forms/US' },
+  { name: 'FA Forms', relativePath: 'fa/12.0.0/forms/US' },
+  { name: 'ONT Forms', relativePath: 'ont/12.0.0/forms/US' },
+ // Add more destination paths as needed
+];
+
+
+// Session middleware configuration
+app.use(session({
+  secret: 'supersecretkey', // Secret key for session management, should be an environment variable in production
+  resave: false, // Prevents resaving session if not modified
+  saveUninitialized: false // Prevents saving new sessions that have not been modified
+}));
+
+// Body parser middleware to handle URL-encoded and JSON request bodies
+app.use(bodyParser.urlencoded({ extended: true }));
+app.use(bodyParser.json());
+
+// Multer middleware for handling file uploads (using in-memory storage)
+const upload = multer({ storage: multer.memoryStorage() });
+
+// Serve static files from the /opt/ebs_portal/1 directory
+// This makes files like /opt/ebs_portal/1/zia.png accessible via the URL /opt/ebs_portal/1/zia.png
+app.use('/opt/ebs_portal/1', express.static('/opt/ebs_portal/1'));
+
+// Authentication middleware
+// Checks if a user is authenticated by looking for 'authenticated' flag in session.
+function auth(req, res, next) {
+  if (req.session && req.session.authenticated) {
+    return next(); // If authenticated, proceed to the next middleware/route handler
+  }
+  res.redirect('/login'); // If not authenticated, redirect to the login page
+}
+
+// Admin-specific authentication middleware
+function isAdminAuth(req, res, next) {
+  if (req.session && req.session.authenticated && req.session.username === 'admin') {
+    return next();
+  }
+  // If not admin, redirect to home or login with an error message
+  res.redirect('/home?error=Admin%20access%20required');
+}
+
+/**
+ * Logs user activity to a file, creating a new file for each day.
+ * @param {string} username - The username of the logged-in user, or 'Guest'.
+ * @param {string} url - The original URL requested by the client.
+ * @param {string} actionDetails - A descriptive string of the action performed.
+ */
+function logActivity(username, url, actionDetails) {
+  const now = new Date();
+  const dateString = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}-${now.getDate().toString().padStart(2, '0')}`;
+  const dailyLogFilePath = `./logs/user-activity-${dateString}.log`;
+  const timestamp = now.toISOString();
+
+  // Ensure 'logs' directory exists. If not, create it recursively.
+  if (!fs.existsSync('./logs')) {
+    fs.mkdirSync('./logs', { recursive: true });
+  }
+
+  // Include username and detailed action in the log entry
+  const logEntry = `[${timestamp}] User: ${username}, Action: ${actionDetails}, URL: ${url}\n`;
+  fs.appendFile(dailyLogFilePath, logEntry, (err) => {
+    if (err) console.error('Failed to write log:', err);
+  });
+}
+
+/**
+ * Utility function to execute an SSH command on the remote server.
+ * Uses req.sshConfig for dynamic connection details.
+ * @param {string} command - The command string to execute.
+ * @param {object} sshConfig - The SSH configuration object.
+ * @returns {Promise<string>} A promise that resolves with the stdout output or rejects with an error.
+ */
+function sshExec(command, sshConfig) {
+  return new Promise((resolve, reject) => {
+    if (!sshConfig) {
+      return reject(new Error('SSH configuration is not available.'));
+    }
+    const conn = new Client();
+    let output = '';
+    let error = '';
+
+    conn.on('ready', () => {
+      conn.exec(command, (err, stream) => {
+        if (err) {
+          conn.end();
+          return reject(err);
+        }
+
+        stream.on('close', (code) => {
+          conn.end();
+          if (code === 0) resolve(output);
+          else reject(new Error(`Command failed with code ${code}: ${error}`));
+        }).on('data', (data) => {
+          output += data.toString();
+        }).stderr.on('data', (data) => {
+          error += data.toString();
+        });
+      });
+    }).on('error', (err) => reject(err))
+      .connect(sshConfig);
+  });
+}
+
+/**
+ * Dynamically fetches the RUN File System and PATCH File System base directories from a remote server
+ * by executing a specified environment script.
+ * @param {object} sshConfig - The SSH configuration object.
+ * @param {string} envScript - The path to the environment script on the remote server (e.g., '/u02/oracle/PROD/EBSapps.env run').
+ * @returns {Promise<{runFs: string, patchFs: string}>} A promise that resolves with an object containing runFs and patchFs paths.
+ */
+async function getRemoteFileSystems(sshConfig, envScript) {
+  if (!envScript) {
+    throw new Error('Environment script path is not provided.');
+  }
+  // The command to execute the env script.
+  // We need to ensure the script is sourced correctly and its output is captured.
+  const fullCommand = `bash -c "source ${envScript}"`;
+
+  let output;
+  try {
+    output = await sshExec(fullCommand, sshConfig);
+  } catch (execErr) {
+    throw new Error(`Failed to execute environment script "${envScript}": ${execErr.message || execErr}`);
+  }
+
+  // Parse the output to find the RUN File System and PATCH File System paths
+  const runFsMatch = output.match(/RUN File System\s*:\s*(.*)/);
+  const patchFsMatch = output.match(/PATCH File System\s*:\s*(.*)/);
+
+  if (runFsMatch && runFsMatch[1] && patchFsMatch && patchFsMatch[1]) {
+    return {
+      runFs: runFsMatch[1].trim(),
+      patchFs: patchFsMatch[1].trim()
+    };
+  } else {
+    throw new Error(`Could not determine RUN or PATCH File System from environment script output. Expected "RUN File System : <path>" and "PATCH File System : <path>". Actual output: ${output}`);
+  }
+}
+
+
+// Middleware to populate username on the request object and dynamically load server config.
+app.use(async (req, res, next) => { // Made middleware async
+  let username = req.session.username || 'Guest'; // Get username from session, default to 'Guest'
+  req.clientUsername = username; // Attach username to req object for later use in specific routes
+
+  // Ensure a default selected server if none is set
+  if (!req.session.selectedServerId && remoteServers.length > 0) {
+    req.session.selectedServerId = remoteServers[0].id;
+    logActivity(username, req.originalUrl, `Set default server to ${remoteServers[0].name} (${remoteServers[0].id})`);
+  }
+
+  const selectedServer = remoteServers.find(server => server.id === req.session.selectedServerId);
+
+  if (selectedServer) {
+    req.sshConfig = {
+      host: selectedServer.host,
+      port: selectedServer.port,
+      username: selectedServer.username,
+      password: selectedServer.password,
+    };
+    req.appsPassword = selectedServer.appsPassword; // Attach APPS password to req object
+    req.selectedServerName = selectedServer.name;
+
+    // Dynamically fetch baseDir and patchFs if envScript is provided
+    if (selectedServer.envScript) {
+      try {
+        const fileSystems = await getRemoteFileSystems(req.sshConfig, selectedServer.envScript);
+        req.baseDir = fileSystems.runFs; // RUN File System as baseDir
+        req.patchFs = fileSystems.patchFs; // PATCH File System
+        // Optionally, update the in-memory server object with the resolved baseDir
+        // This avoids re-fetching for the same server during the session.
+        selectedServer.baseDir = fileSystems.runFs; // Store for display on admin page
+        selectedServer.patchFs = fileSystems.patchFs; // Store for display on admin page
+        logActivity(username, req.originalUrl, `Dynamically set baseDir for ${selectedServer.name} to: ${fileSystems.runFs}, Patch FS: ${fileSystems.patchFs}`);
+      } catch (e) {
+        console.error(`Failed to get dynamic file systems for ${selectedServer.name}:`, e.message);
+        logActivity(username, req.originalUrl, `Failed to get dynamic file systems for ${selectedServer.name}: ${e.message}`);
+        // If dynamic baseDir fails, set baseDir to null to indicate an issue
+        req.baseDir = null;
+        req.patchFs = null;
+        // You might want to redirect to an error page or home with an error message here
+        // For now, it will proceed, but subsequent operations might fail if baseDir is null.
+      }
+    } else {
+      // Fallback: if no envScript, use a hardcoded baseDir if it exists (for simpler server definitions)
+      // Note: With the new structure, 'baseDir' won't exist directly on `selectedServer` unless added dynamically.
+      // This path might be less common now.
+      req.baseDir = selectedServer.baseDir || null; // Ensure it's explicitly null if not set
+      req.patchFs = selectedServer.patchFs || null; // Ensure it's explicitly null if not set
+    }
+
+    // Determine the effective base directory for user operations
+    let effectiveBaseDir = req.baseDir;
+    if (req.session.selectedModuleDir && req.baseDir) { // Ensure baseDir is not null before joining
+        const fullModulePath = path.posix.join(req.baseDir, req.session.selectedModuleDir);
+        // Basic check to ensure the constructed path doesn't escape the baseDir
+        if (path.posix.normalize(fullModulePath).startsWith(path.posix.normalize(req.baseDir))) {
+            effectiveBaseDir = fullModulePath;
+        } else {
+            // Log warning or reset selectedModuleDir if it's invalid/malicious
+            console.warn(`Attempted invalid module directory selection: ${req.session.selectedModuleDir}`);
+            req.session.selectedModuleDir = undefined; // Clear invalid selection
+            effectiveBaseDir = req.baseDir; // Fallback to baseDir
+        }
+    }
+    req.effectiveBaseDir = effectiveBaseDir; // This is the path the file browser starts in
+
+    // Store server name for logging/display
+    req.selectedModuleDirName = req.session.selectedModuleDir ?
+                                moduleDirectories.find(m => m.relativePath === req.session.selectedModuleDir)?.name || req.session.selectedModuleDir
+                                : 'Default (Server Root)';
+
+    logActivity(req.clientUsername, req.originalUrl,
+                `Using server: ${req.selectedServerName} (ID: ${selectedServer.id}),
+                 Effective Base Dir: ${req.effectiveBaseDir}`);
+  } else {
+    // If no server is selected or found, operations will fail.
+    req.sshConfig = null;
+    req.baseDir = null;
+    req.patchFs = null; // Clear patchFs too
+    req.effectiveBaseDir = null;
+    req.appsPassword = null; // New: Clear APPS password if no server selected
+    req.selectedServerName = 'None Selected';
+    req.selectedModuleDirName = 'None Selected';
+    logActivity(req.clientUsername, req.originalUrl, `No valid server selected. Session ID: ${req.session.selectedServerId}`);
+  }
+  next();
+});
+
+
+// --- Login Page Routes --------------------------------------------------------------------
+// Displays the login form
+app.get('/login', (req, res) => {
+  res.send(`
+  <!DOCTYPE html>
+  <html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Login</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      body {
+        font-family: 'Inter', sans-serif;
+        background-color: #f0f2f5; /* Light gray background */
+      }
+      .overlay {
+        background-color: #ffffff; /* White background for the form */
+        padding: 2.5rem;
+        border-radius: 12px; /* More rounded corners */
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.15); /* Soft shadow */
+        max-width: 450px;
+        width: 100%;
+        box-sizing: border-box; /* Include padding in width */
+      }
+      h1 {
+        color: #2c3e50; /* Dark blue-gray for titles */
+        font-weight: 800; /* Extra bold */
+      }
+      h2, h3 {
+        color: #55606b; /* Slightly lighter gray for text */
+      }
+      input[type="text"], input[type="password"] {
+        border: 1px solid #d1d5db; /* Light gray border */
+        padding: 0.75rem 1rem;
+        border-radius: 8px; /* Rounded input fields */
+        font-size: 1rem;
+        color: #333;
+        transition: border-color 0.3s ease, box-shadow 0.3s ease;
+      }
+      input[type="text"]:focus, input[type="password"]:focus {
+        outline: none;
+        border-color: #3498db; /* Blue focus border */
+        box-shadow: 0 0 0 3px rgba(52, 152, 219, 0.2); /* Soft blue glow */
+      }
+      button {
+        background-image: linear-gradient(135deg, #3498db 0%, #2980b9 100%); /* Blue gradient */
+        color: #ffffff;
+        padding: 0.75rem 1.5rem;
+        border-radius: 8px;
+        font-weight: 600;
+        box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+        transition: all 0.3s ease;
+        border: none;
+        cursor: pointer;
+      }
+      button:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 6px 12px rgba(0, 0, 0, 0.15);
+        background-image: linear-gradient(135deg, #2980b9 0%, #3498db 100%); /* Inverted gradient on hover */
+      }
+      .logo {
+        position: fixed;
+        top: 1rem;
+        left: 1rem;
+        width: 170px; /* same as w-28 */
+        z-index: 10;
+      }
+      .logo2 {
+        position: fixed;
+        top: 1rem;
+        right: 1rem;
+        width: 250px; /* Adjust size as needed */
+        z-index: 10;
+      }
+    </style>
+  </head>
+  <body>
+    <img
+      src="https://upload.wikimedia.org/wikipedia/commons/5/50/Oracle_logo.svg"
+      alt="Oracle Logo"
+      class="logo"
+    />
+    <img
+      src="/opt/ebs_portal/1/zia.png"
+      alt="Ziauddin Hospital Logo"
+      class="logo2"
+    />
+    <div class="flex items-center justify-center h-screen">
+      <form method="POST" action="/login" class="overlay">
+        <h1 class="text-4xl font-extrabold text-center text-gray-900 mb-6">Developer Portal Login</h1>
+	<h2 class="text-1xl text-center text-gray-900 mb-6">Developed and deployed by:</h2>
+        <input
+          name="username"
+          type="text"
+          placeholder="Username"
+          class="p-3 w-full mb-4"
+          required
+        />
+        <input
+          name="password"
+          type="password"
+          placeholder="Password"
+          class="p-3 w-full mb-6"
+          required
+        />
+
+        <button
+          type="submit"
+          class="w-full"
+        >
+          Login
+        </button>
+	<h2 class="text-1xl font-extrabold text-gray-900 mb-6"></h2>
+	<h2 class="text-1xl font-extrabold text-gray-900 mb-6">App Description:</h2>
+	<h3 class="text-1xl text-gray-900 mb-6">Web application that acts as a Developer Portal for managing Oracle E-Business Suite (EBS) application files. Handling file uploads, download and compile utility for secure shell (SSH) and SFTP communication with the remote server.</h3>
+        ${req.query.error ? `<p class="text-red-600 text-center mt-4">${req.query.error}</p>` : ''}
+      </form>
+    </div>
+  </body>
+  </html>
+  `);
+});
+
+// Handles login form submission
+app.post('/login', (req, res) => {
+  const { username, password } = req.body;
+  // Find user in the in-memory array
+  const user = users.find(u => u.username === username && u.password === password);
+
+  if (user) {
+    req.session.authenticated = true; // Mark session as authenticated
+    req.session.username = username; // Store username in session
+    // Set a default selected server for the session if not already set
+    if (!req.session.selectedServerId && remoteServers.length > 0) {
+      req.session.selectedServerId = remoteServers[0].id;
+    }
+    logActivity(username, req.originalUrl, `Logged in successfully`);
+    res.redirect('/home'); // Redirect to home page on success
+  } else {
+    logActivity('Guest', req.originalUrl, `Failed login attempt for username: ${username}`);
+    res.redirect('/login?error=Invalid%20credentials'); // Redirect with error on failure
+  }
+});
+
+// Root route redirects to login page
+app.get('/', (req, res) => {
+  res.redirect('/login');
+});
+
+// --- Home Page Route --------------------------------------------------------
+// Displays the main menu after successful login
+app.get('/home', auth, (req, res) => {
+  const isAdmin = req.session.username === 'admin';
+  // Clear the selected module directory when returning to the home page
+  req.session.selectedModuleDir = undefined;
+  logActivity(req.clientUsername, req.originalUrl, `Navigated to home, selected module directory cleared.`);
+
+  res.send(`
+  <!DOCTYPE html>
+  <html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Main Menu</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      /* General body and main container styling */
+      body {
+        font-family: 'Inter', sans-serif;
+        background-color: #f0f2f5; /* Light gray background */
+      }
+      main {
+        background-color: #ffffff; /* White background for the main card */
+        border-radius: 12px; /* More rounded corners */
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); /* Soft shadow */
+        padding: 2.5rem; /* Increased padding */
+      }
+      header h1 {
+        color: #2c3e50; /* Dark blue-gray for titles */
+        font-weight: 800; /* Extra bold */
+      }
+      header p {
+        color: #55606b; /* Slightly lighter gray for text */
+      }
+
+      /* Navigation buttons styling */
+      nav.main-nav .button {
+        display: flex; /* Use flex for icon and text alignment */
+        flex-direction: column; /* Stack icon and text vertically */
+        align-items: center; /* Center items horizontally */
+        justify-content: center;
+        padding: 1.5rem 1rem; /* Generous padding */
+        border-radius: 10px; /* Rounded buttons */
+        font-weight: 600;
+        text-align: center;
+        color: #ffffff;
+        background-image: linear-gradient(135deg, #3498db 0%, #2980b9 100%); /* Blue gradient */
+        box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+        transition: all 0.3s ease;
+        min-width: 140px; /* Minimum width for buttons */
+      }
+      nav.main-nav .button:hover {
+        transform: translateY(-3px); /* Lift effect on hover */
+        box-shadow: 0 6px 16px rgba(0, 0, 0, 0.15); /* Enhanced shadow */
+        background-image: linear-gradient(135deg, #2980b9 0%, #3498db 100%); /* Inverted gradient on hover */
+      }
+      nav.main-nav .button.admin-button {
+        background-image: linear-gradient(135deg, #e74c3c 0%, #c0392b 100%); /* Red gradient for admin */
+      }
+      nav.main-nav .button.admin-button:hover {
+        background-image: linear-gradient(135deg, #c0392b 0%, #e74c3c 100%);
+      }
+      nav.main-nav .button.logout-button {
+        background-image: linear-gradient(135deg, #95a5a6 0%, #7f8c8d 100%); /* Gray gradient for logout */
+        color: #ffffff; /* Ensure text is white */
+      }
+      nav.main-nav .button.logout-button:hover {
+        background-image: linear-gradient(135deg, #7f8c8d 0%, #95a5a6 100%);
+      }
+      nav.main-nav .button .icon {
+        font-size: 2.5rem; /* Larger icons */
+        margin-bottom: 0.5rem;
+      }
+      nav.main-nav .button .text {
+        font-size: 1rem;
+        line-height: 1.2;
+      }
+      nav.main-nav .button .description {
+        font-size: 0.85rem;
+        color: rgba(255, 255, 255, 0.8);
+        margin-top: 0.5rem;
+        line-height: 1.3;
+      }
+
+      /* Specific adjustments for horizontal layout */
+      nav.main-nav {
+        display: flex;
+        flex-wrap: wrap; /* Allow items to wrap to next line */
+        gap: 1.5rem; /* Space between buttons */
+        justify-content: center; /* Center buttons horizontally */
+      }
+      nav.main-nav > div { /* Wrapper for button and description */
+        flex: 1 1 auto; /* Allow items to grow and shrink */
+        max-width: 220px; /* Max width for each button block */
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+      }
+      nav.main-nav > div .description-text {
+        color: #6b7280; /* Gray for descriptions */
+        font-size: 0.9rem;
+        margin-top: 0.5rem;
+      }
+
+      .logo {
+        position: fixed;
+        top: 1rem;
+        left: 1rem;
+        width: 170px; /* same as w-28 */
+        z-index: 10;
+      }
+      .logo2 {
+        position: fixed;
+        top: 1rem;
+        right: 1rem;
+        width: 250px; /* Adjust size as needed */
+        z-index: 10;
+      }
+      /* Custom Modal */
+      .modal {
+          display: none;
+          position: fixed;
+          z-index: 1000;
+          left: 0;
+          top: 0;
+          width: 100%;
+          height: 100%;
+          overflow: auto;
+          background-color: rgba(0,0,0,0.4);
+          justify-content: center;
+          align-items: center;
+      }
+      .modal-content {
+          background-color: #fefefe;
+          margin: auto;
+          padding: 20px;
+          border: 1px solid #888;
+          width: 80%;
+          max-width: 500px;
+          border-radius: 0.5rem;
+          text-align: center;
+      }
+      .close-button {
+          color: #aaa;
+          float: right;
+          font-size: 28px;
+          font-weight: bold;
+      }
+      .close-button:hover,
+      .close-button:focus {
+          color: black;
+          text-decoration: none;
+          cursor: pointer;
+      }
+    </style>
+    <script>
+        // Function to show a custom modal message (re-used from compile page)
+        function showMessage(message) {
+            const modal = document.getElementById('myModal');
+            const modalMessage = document.getElementById('modal-message');
+            modalMessage.textContent = message;
+            modal.style.display = 'flex'; // Use flex to center
+        }
+
+        // Function to close the custom modal
+        function closeMessage() {
+            const modal = document.getElementById('myModal');
+            modal.style.display = 'none';
+        }
+
+        // Display messages (error or success) if present in query parameters
+        document.addEventListener('DOMContentLoaded', () => {
+            const urlParams = new URLSearchParams(window.location.search);
+            const error = urlParams.get('error');
+            const message = urlParams.get('message'); // New: check for message
+
+            if (error) {
+                showMessage(decodeURIComponent(error));
+            } else if (message) { // New: handle success message
+                showMessage(decodeURIComponent(message));
+            }
+            // Clear the query parameters from URL to prevent showing it again on refresh
+            if (error || message) {
+                window.history.replaceState({}, document.title, window.location.pathname);
+            }
+        });
+    </script>
+  </head>
+  <body class="bg-gray-50 flex items-center justify-center min-h-screen font-sans">
+    <img
+      src="https://upload.wikimedia.org/wikipedia/commons/5/50/Oracle_logo.svg"
+      alt="Oracle Logo"
+      class="logo"
+    />
+    <img
+      src="/opt/ebs_portal/1/zia.png"
+      alt="Ziauddin Hospital Logo"
+      class="logo2"
+    />
+    <main class="bg-white shadow-lg rounded-lg max-w-4xl w-full p-8 space-y-6">
+      <header class="text-center mb-8">
+        <h1 class="text-4xl font-extrabold text-gray-900 mb-2">EBS Developer Portal</h1>
+        <p class="text-xl text-gray-600">Welcome, ${req.session.username}!</p>
+        <p class="text-md text-gray-500">Currently connected to: <span class="font-semibold">${req.selectedServerName}</span></p>
+        <p class="text-md text-gray-500">Module Directory: <span class="font-semibold">${req.selectedModuleDirName}</span></p>
+      </header>
+
+      <nav class="main-nav">
+        <div>
+          <a href="/download" class="button">
+            <span class="icon">&#128229;</span> <!-- Download icon -->
+            <span class="text">Download Files</span>
+          </a>
+          <p class="description-text">Download existing forms and reports from the server.</p>
+        </div>
+        <div>
+          <a href="/upload" class="button">
+            <span class="icon">&#128228;</span> <!-- Upload icon -->
+            <span class="text">Upload Files</span>
+          </a>
+          <p class="description-text">Upload new or updated forms and reports to the server.</p>
+        </div>
+        <div>
+          <a href="/compile" class="button">
+            <span class="icon">&#128187;</span> <!-- Compile icon -->
+            <span class="text">Compile Forms</span>
+          </a>
+          <p class="description-text">Compile Oracle Forms (.fmb) into executable (.fmx) files.</p>
+        </div>
+        <div>
+          <a href="/custom-tops" class="button">
+            <span class="icon">&#128218;</span> <!-- Book icon -->
+            <span class="text">Select Module</span>
+          </a>
+          <p class="description-text">Change the current working module directory.</p>
+        </div>
+        ${isAdmin ? `
+        <div>
+          <a href="/admin/servers" class="button admin-button">
+            <span class="icon">&#128736;</span> <!-- Settings icon -->
+            <span class="text">Manage Servers</span>
+          </a>
+          <p class="description-text">Admin: Add or configure remote servers.</p>
+        </div>
+	<div>
+  	<a href="/change-password" class="button">
+    	<span class="icon">&#128274;</span> <!-- Lock icon -->
+   	 <span class="text">Change Password</span>
+ 	 </a>
+  	<p class="description-text">Update your login credentials.</p>
+	</div>
+        ` : ''}
+        <div>
+          <a href="/logout" class="button logout-button">
+            <span class="icon">&#128682;</span> <!-- Logout icon -->
+            <span class="text">Logout</span>
+          </a>
+          <p class="description-text">End your session.</p>
+        </div>
+      </nav>
+    </main>
+
+    <!-- Custom Modal for messages -->
+    <div id="myModal" class="modal">
+      <div class="modal-content">
+        <span class="close-button" onclick="closeMessage()">&times;</span>
+        <p id="modal-message" class="text-lg font-semibold"></p>
+        <button onclick="closeMessage()" class="mt-4 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 action-button">OK</button>
+      </div>
+    </div>
+  </body>
+  </html>
+  `);
+});
+app.get('/change-password', auth, (req, res) => {
+  res.send(`
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      ${renderCommonHeadAndServerSelect('Change Password', req)}
+    </head>
+    <body class="bg-gray-50 min-h-screen flex flex-col items-center p-6 font-sans">
+      <main class="bg-white shadow-lg rounded-lg max-w-md w-full p-8 space-y-6">
+        <h1 class="text-2xl font-bold text-center text-gray-900">Change Password</h1>
+        <form method="POST" action="/auth/change-password" class="space-y-4">
+          <input type="password" name="oldPassword" placeholder="Current Password" required class="w-full p-2 border rounded-md" />
+          <input type="password" name="newPassword" placeholder="New Password" required class="w-full p-2 border rounded-md" />
+          <button type="submit" class="w-full action-button">Update Password</button>
+        </form>
+        <a href="/home" class="text-blue-600 underline hover:text-blue-800 font-semibold text-center block mt-4">&larr; Back to Main Menu</a>
+      </main>
+    </body>
+    </html>
+  `);
+});
+
+// Handles login form submission
+app.post('/login', (req, res) => {
+  const { username, password } = req.body;
+  // Find user in the in-memory array
+  const user = users.find(u => u.username === username && u.password === password);
+
+  if (user) {
+    req.session.authenticated = true; // Mark session as authenticated
+    req.session.username = username; // Store username in session
+    // Set a default selected server for the session if not already set
+    if (!req.session.selectedServerId && remoteServers.length > 0) {
+      req.session.selectedServerId = remoteServers[0].id;
+    }
+    logActivity(username, req.originalUrl, `Logged in successfully`);
+    res.redirect('/home'); // Redirect to home page on success
+  } else {
+    logActivity('Guest', req.originalUrl, `Failed login attempt for username: ${username}`);
+    res.redirect('/login?error=Invalid%20credentials'); // Redirect with error on failure
+  }
+});
+
+// Root route redirects to login page
+app.get('/', (req, res) => {
+  res.redirect('/login');
+});
+app.post('/auth/change-password', auth, (req, res) => {
+  const { oldPassword, newPassword } = req.body;
+  const username = req.session.username;
+
+  const user = users.find(u => u.username === username);
+  if (!user) {
+    logActivity(username, req.originalUrl, 'Change password failed: user not found');
+    return res.status(404).json({ success: false, message: 'User not found.' });
+  }
+
+  if (user.password !== oldPassword) {
+    logActivity(username, req.originalUrl, 'Change password failed: incorrect old password');
+    return res.status(401).json({ success: false, message: 'Old password is incorrect.' });
+  }
+
+  // Optional: Add strength check
+  if (newPassword.length < 8 || !/[A-Z]/.test(newPassword)) {
+    return res.status(400).json({ success: false, message: 'Password must be at least 8 characters and include a capital letter.' });
+  }
+
+  user.password = newPassword;
+  saveUsers(users);
+  logActivity(username, req.originalUrl, 'Password changed successfully');
+  res.json({ success: true, message: 'Password changed successfully.' });
+});
+
+// --- Logout Route -------------------------------------------------------------
+// Destroys the user's session and redirects to login
+app.get('/logout', (req, res) => {
+  const username = req.clientUsername; // Get username before session is destroyed
+  const url = req.originalUrl;
+
+  req.session.destroy(() => {
+    logActivity(username, url, `Logged out`);
+    res.redirect('/login');
+  });
+});
+
+app.post('/auth/change-password', auth, (req, res) => {
+  const { oldPassword, newPassword } = req.body;
+  const username = req.session.username;
+
+  const user = users.find(u => u.username === username);
+  if (!user) {
+    logActivity(username, req.originalUrl, 'Change password failed: user not found');
+    return res.status(404).json({ success: false, message: 'User not found.' });
+  }
+
+  if (user.password !== oldPassword) {
+    logActivity(username, req.originalUrl, 'Change password failed: incorrect old password');
+    return res.status(401).json({ success: false, message: 'Old password is incorrect.' });
+  }
+
+  // Optional: Add strength check
+  if (newPassword.length < 8 || !/[A-Z]/.test(newPassword)) {
+    return res.status(400).json({ success: false, message: 'Password must be at least 8 characters and include a capital letter.' });
+  }
+
+  user.password = newPassword;
+  logActivity(username, req.originalUrl, 'Password changed successfully');
+  res.json({ success: true, message: 'Password changed successfully.' });
+});
+
+/**
+ * Utility function to list directory contents on remote server using SFTP.
+ * Uses req.sshConfig for dynamic connection details.
+ * Returns a Promise that resolves with an an array of file/directory objects
+ * including name, type, full path, size, and modification time.
+ * Automatically sorts directories first, then files, then alphabetically by name.
+ * @param {string} dir - The path of the directory to list on the remote server.
+ * @param {object} sshConfig - The SSH configuration object.
+ * @returns {Promise<Array<Object>>} A promise that resolves with an array of file/directory metadata.
+ */
+function listRemoteDir(dir, sshConfig) {
+  return new Promise((resolve, reject) => {
+    if (!sshConfig) {
+      return reject(new Error('SSH configuration is not available.'));
+    }
+    const conn = new Client();
+    conn.on('ready', () => {
+      conn.sftp((err, sftp) => {
+        if (err) {
+          conn.end();
+          return reject(err);
+        }
+        sftp.readdir(dir, (err, list) => {
+          if (err) {
+            conn.end();
+            return reject(err);
+          }
+          conn.end();
+          const processedList = list.map(item => {
+            const isDirectory = (item.longname.startsWith('d')); // 'd' for directory
+            return {
+              name: item.filename,
+              isDirectory: isDirectory,
+              path: path.posix.join(dir, item.filename),
+              size: item.attrs.size,
+              mtime: item.attrs.mtime * 1000 // Convert seconds to milliseconds for JavaScript Date objects
+            };
+          }).sort((a, b) => { // Sort directories first, then files, then alphabetically by name
+            if (a.isDirectory && !b.isDirectory) return -1;
+            if (!a.isDirectory && b.isDirectory) return 1;
+            return a.name.localeCompare(b.name);
+          });
+          resolve(processedList);
+        });
+      });
+    }).on('error', reject).connect(sshConfig);
+  });
+}
+
+// --- API to get directory tree (for Download, Upload, Compile pages) ------------------------------
+// Responds with a JSON array of file and directory information for a given path.
+app.get('/api/tree', auth, async (req, res) => {
+  let dir = req.query.path;
+  const SERVER_BASE_DIR = req.baseDir; // Use server's actual base directory for broader validation
+  const EFFECTIVE_BASE_DIR = req.effectiveBaseDir; // Still needed for client-side context (e.g., source tree)
+
+  if (!req.sshConfig || !SERVER_BASE_DIR) {
+    return res.status(500).json({ error: 'Server configuration not loaded or server base directory not set.' });
+  }
+
+  // Validate that the requested path starts with the SERVER_BASE_DIR
+  // This allows browsing the entire server structure, not just the effective module dir
+  const normalizedDir = path.posix.normalize(dir);
+  const normalizedServerBaseDir = path.posix.normalize(SERVER_BASE_DIR);
+
+  if (!normalizedDir.startsWith(normalizedServerBaseDir)) {
+    logActivity(req.clientUsername, req.originalUrl, `Attempted tree listing with invalid path: ${dir} outside server base dir ${SERVER_BASE_DIR}`);
+    return res.status(400).json({ error: `Invalid path. Must start with ${SERVER_BASE_DIR}` });
+  }
+  try {
+    const list = await listRemoteDir(dir, req.sshConfig);
+    logActivity(req.clientUsername, req.originalUrl, `Listed directory contents for path: ${dir} on server ${req.selectedServerName}`);
+    res.json(list);
+  } catch (e) {
+    logActivity(req.clientUsername, req.originalUrl, `Failed to list directory contents for path ${dir} on server ${req.selectedServerName}: ${e.message}`);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// API to get available servers
+app.get('/api/servers', auth, (req, res) => {
+  // Only send necessary information (id and name) to the client
+  const serversInfo = remoteServers.map(server => ({ id: server.id, name: server.name }));
+  res.json({
+    servers: serversInfo,
+    selectedServerId: req.session.selectedServerId
+  });
+});
+
+// API to select a server
+app.post('/api/select-server', auth, (req, res) => {
+  const { serverId } = req.body;
+  const serverExists = remoteServers.some(server => server.id === serverId);
+
+  if (serverExists) {
+    req.session.selectedServerId = serverId;
+    // Clear any previously selected module directory when changing the main server
+    req.session.selectedModuleDir = undefined;
+    const selectedServer = remoteServers.find(server => server.id === serverId);
+    logActivity(req.clientUsername, req.originalUrl, `Changed selected server to: ${selectedServer.name} (ID: ${selectedServer.id}). Module directory reset.`);
+    res.json({ success: true, message: 'Server selected successfully.', selectedServerId: serverId });
+  } else {
+    logActivity(req.clientUsername, req.originalUrl, `Attempted to select non-existent server ID: ${serverId}`);
+    res.status(404).json({ success: false, error: 'Server not found.' });
+  }
+});
+
+// API to select a module directory
+app.post('/api/select-module-dir', auth, (req, res) => {
+    const { modulePath } = req.body;
+    const moduleExists = moduleDirectories.some(mod => mod.relativePath === modulePath);
+
+    if (moduleExists) {
+        req.session.selectedModuleDir = modulePath;
+        const selectedModule = moduleDirectories.find(mod => mod.relativePath === modulePath);
+        logActivity(req.clientUsername, req.originalUrl, `Selected module directory: ${selectedModule.name} (${selectedModule.relativePath})`);
+        res.json({ success: true, message: 'Module directory selected successfully.', selectedModuleDir: modulePath });
+    } else if (modulePath === '') { // Allow resetting to server root
+        req.session.selectedModuleDir = undefined;
+        logActivity(req.clientUsername, req.originalUrl, `Module directory reset to server root.`);
+        res.json({ success: true, message: 'Module directory reset to server root.', selectedModuleDir: '' });
+    }
+    else {
+        logActivity(req.clientUsername, req.originalUrl, `Attempted to select non-existent module directory: ${modulePath}`);
+        res.status(404).json({ success: false, error: 'Module directory not found.' });
+    }
+});
+// API to add edit and delet module directories
+app.post('/api/module-dir/add', isAdminAuth, (req, res) => {
+  const { id, name, relativePath } = req.body;
+  if (!id || !name || !relativePath) {
+    return res.status(400).json({ error: 'Missing fields' });
+  }
+  if (moduleDirectories.some(mod => mod.id === id)) {
+    return res.status(409).json({ error: 'ID already exists' });
+  }
+  moduleDirectories.push({ id, name, relativePath });
+  saveModuleDirs(moduleDirectories);
+  logActivity(req.clientUsername, req.originalUrl, `Added module directory: ${name} (${relativePath})`);
+  res.json({ success: true });
+});
+
+app.post('/api/module-dir/edit', isAdminAuth, (req, res) => {
+  const { id, name, relativePath } = req.body;
+  const index = moduleDirectories.findIndex(mod => mod.id === id);
+  if (index === -1) {
+    return res.status(404).json({ error: 'Module not found' });
+  }
+  moduleDirectories[index] = { id, name, relativePath };
+  saveModuleDirs(moduleDirectories);
+  logActivity(req.clientUsername, req.originalUrl, `Edited module directory: ${name} (${relativePath})`);
+  res.json({ success: true });
+});
+
+app.post('/api/module-dir/delete', isAdminAuth, (req, res) => {
+  const { id } = req.body;
+  const index = moduleDirectories.findIndex(mod => mod.id === id);
+  if (index === -1) {
+    return res.status(404).json({ error: 'Module not found' });
+  }
+  const removed = moduleDirectories.splice(index, 1)[0];
+  saveModuleDirs(moduleDirectories);
+  logActivity(req.clientUsername, req.originalUrl, `Deleted module directory: ${removed.name}`);
+  res.json({ success: true });
+});
+
+// Helper function to render common HTML head and server selection
+function renderCommonHeadAndServerSelect(title, req, mainContainerMaxWidthClass = 'max-w-4xl') {
+  const selectedServerId = req.session.selectedServerId || '';
+  const selectedServerName = req.selectedServerName || 'Loading...';
+  const serverOptions = remoteServers.map(server => `
+    <option value="${server.id}" ${server.id === selectedServerId ? 'selected' : ''}>
+      ${server.name}
+    </option>
+  `).join('');
+
+  return `
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${title}</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      /* Base Styles */
+      body {
+        font-family: 'Inter', sans-serif;
+        background-color: #f0f2f5; /* Softer light gray */
+        color: #334155; /* Darker text for better contrast */
+      }
+      main {
+        background-color: #ffffff;
+        border-radius: 14px; /* More rounded */
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); /* Deeper, softer shadow */
+        padding: 3rem; /* Increased padding */
+        border: 1px solid #e2e8f0; /* Subtle border */
+      }
+      h1 {
+        color: #1e293b; /* Even darker blue-gray for titles */
+        font-weight: 800;
+      }
+      h2 {
+        color: #2d3a4b; /* Slightly lighter for section titles */
+        font-weight: 700;
+      }
+      h3 {
+        color: #475569; /* For subtitles and descriptions */
+        font-weight: 600;
+      }
+
+      /* Common Interactive Elements */
+      .action-button {
+        background-image: linear-gradient(145deg, #2563eb 0%, #1d4ed8 100%); /* Stronger blue gradient */
+        color: #ffffff;
+        padding: 0.9rem 2rem; /* Even larger padding */
+        border-radius: 10px; /* More rounded buttons */
+        font-weight: 600;
+        box-shadow: 0 6px 15px rgba(0, 0, 0, 0.15); /* Deeper shadow */
+        transition: all 0.3s ease;
+        border: none;
+        cursor: pointer;
+        letter-spacing: 0.03em; /* Slightly more letter spacing */
+        text-transform: uppercase; /* Subtle uppercase for buttons */
+      }
+      .action-button:hover {
+        transform: translateY(-3px); /* More pronounced lift effect */
+        box-shadow: 0 10px 20px rgba(0, 0, 0, 0.2); /* Even deeper shadow on hover */
+        background-image: linear-gradient(145deg, #1d4ed8 0%, #2563eb 100%); /* Inverted gradient on hover */
+      }
+      .action-button:active {
+        transform: translateY(0);
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+      }
+
+      input[type="text"], input[type="password"], input[type="file"], select, textarea {
+        border: 1px solid #cbd5e1; /* Lighter, more subtle border */
+        padding: 0.8rem 1.1rem; /* More padding */
+        border-radius: 10px; /* More rounded input fields */
+        font-size: 1rem;
+        color: #334155;
+        transition: border-color 0.3s ease, box-shadow 0.3s ease;
+        background-color: #f8fafc; /* Very light blue-gray background */
+        box-shadow: inset 0 1px 3px rgba(0,0,0,0.05); /* Subtle inner shadow */
+      }
+      input[type="text"]:focus, input[type="password"]:focus, input[type="file"]:focus, select:focus, textarea:focus {
+        outline: none;
+        border-color: #3b82f6; /* Tailwind blue-500 for focus */
+        box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.3); /* More prominent blue glow */
+      }
+
+      /* Radio Group Styling */
+      .radio-group label {
+        display: flex;
+        align-items: center;
+        cursor: pointer;
+        padding: 0.7rem 1rem; /* More generous padding */
+        border-radius: 8px; /* More rounded */
+        transition: background-color 0.2s ease, box-shadow 0.2s ease;
+        font-size: 0.95rem;
+        background-color: #ffffff; /* White background for individual radio labels */
+        border: 1px solid #e2e8f0; /* Subtle border */
+        box-shadow: 0 1px 4px rgba(0,0,0,0.05); /* Subtle shadow */
+      }
+      .radio-group label:hover {
+        background-color: #eff6ff; /* Tailwind blue-50 on hover */
+        box-shadow: 0 2px 8px rgba(0,0,0,0.08); /* Slightly more pronounced shadow on hover */
+      }
+      .radio-group input[type="radio"] {
+        -webkit-appearance: none;
+        -moz-appearance: none;
+        appearance: none;
+        width: 20px; /* Larger radio buttons */
+        height: 20px;
+        border: 2px solid #94a3b8; /* Tailwind slate-400 */
+        border-radius: 50%;
+        outline: none;
+        transition: border-color 0.2s ease, background-color 0.2s ease;
+        position: relative;
+        flex-shrink: 0;
+        margin-right: 0.85rem; /* More space */
+      }
+      .radio-group input[type="radio"]:checked {
+        border-color: #2563eb; /* Stronger blue for checked state */
+        background-color: #2563eb;
+      }
+      .radio-group input[type="radio"]:checked::before {
+        content: '';
+        display: block;
+        width: 10px; /* Larger inner dot */
+        height: 10px;
+        background-color: #ffffff;
+        border-radius: 50%;
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+      }
+
+      /* Tree View Specifics */
+      .tree-container {
+        max-height: 32rem; /* Even taller for more visibility */
+        overflow-y: auto;
+        border: 1px solid #cbd5e1; /* Lighter, more refined border */
+        border-radius: 0.75rem; /* More rounded */
+        background: #f8fafc; /* Matches input background */
+        padding: 1rem; /* More padding */
+        box-shadow: inset 0 1px 4px rgba(0,0,0,0.08); /* More noticeable inner shadow */
+      }
+      .tree-item {
+        display: flex;
+        align-items: center;
+        padding: 0.75rem 0.6rem; /* Increased vertical padding */
+        cursor: pointer;
+        font-weight: 500;
+        border-radius: 0.5rem; /* More rounded */
+        transition: background-color 0.2s ease, box-shadow 0.2s ease;
+      }
+      .tree-item:hover {
+        background-color: #e0f2fe; /* Tailwind blue-100 on hover */
+        box-shadow: 0 2px 6px rgba(0,0,0,0.08); /* More pronounced shadow on hover */
+      }
+      .tree-item span.icon {
+        margin-right: 0.85rem; /* More space for icons */
+        color: #64748b; /* Tailwind slate-500 for icons */
+        font-size: 1.2rem; /* Larger icons */
+      }
+      .tree-item span.name {
+        flex-grow: 1;
+        color: #1e293b; /* Darker name text */
+      }
+      .tree-item span.size, .tree-item span.date {
+        width: 8rem;
+        text-align: right;
+        font-size: 0.85rem; /* Slightly larger for metadata */
+        color: #64748b; /* Tailwind slate-500 */
+      }
+      .tree-item span.date {
+        width: 12rem;
+      }
+      .tree-item.selected {
+        background-color: #bfdbfe; /* Tailwind blue-200 */
+        border: 1px solid #60a5fa; /* Tailwind blue-400 border for selection */
+        box-shadow: 0 3px 8px rgba(0,0,0,0.1); /* Deeper shadow for selection */
+      }
+      .sortable-header {
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-right: 0.5rem;
+        color: #475569; /* Darker for headers */
+      }
+      .sortable-header:hover {
+        color: #2563eb; /* Stronger blue on hover */
+      }
+      /* Logos - Consistent with login page */
+      .logo {
+        position: fixed;
+        top: 1rem;
+        left: 1rem;
+        width: 170px;
+        z-index: 10;
+      }
+      .logo2 {
+        position: fixed;
+        top: 1rem;
+        right: 1rem;
+        width: 250px;
+        z-index: 10;
+      }
+      .pagination-controls button {
+          padding: 0.7rem 1.4rem; /* More prominent pagination buttons */
+          background-image: linear-gradient(145deg, #2563eb 0%, #1d4ed8 100%);
+          color: #ffffff;
+          border-radius: 8px;
+          transition: all 0.3s ease;
+          box-shadow: 0 3px 8px rgba(0, 0, 0, 0.1);
+          font-weight: 500;
+          text-transform: uppercase;
+          letter-spacing: 0.02em;
+      }
+      .pagination-controls button:hover:not(:disabled) {
+          transform: translateY(-2px);
+          box-shadow: 0 6px 12px rgba(0, 0, 0, 0.15);
+          background-image: linear-gradient(145deg, #1d4ed8 0%, #2563eb 100%);
+      }
+      .pagination-controls button:disabled {
+          opacity: 0.6; /* More visible disabled state */
+          cursor: not-allowed;
+          background-image: none;
+          background-color: #e2e8f0; /* Tailwind slate-200 for disabled */
+          color: #94a3b8; /* Tailwind slate-400 */
+          box-shadow: none;
+      }
+      .modal {
+          display: none;
+          position: fixed;
+          z-index: 1000;
+          left: 0;
+          top: 0;
+          width: 100%;
+          height: 100%;
+          overflow: auto;
+          background-color: rgba(0,0,0,0.6); /* Even darker overlay */
+          justify-content: center;
+          align-items: center;
+      }
+      .modal-content {
+          background-color: #ffffff;
+          padding: 40px; /* More padding */
+          border: 1px solid #cbd5e1;
+          width: 90%;
+          max-width: 600px; /* Wider modal */
+          border-radius: 12px; /* More rounded modal */
+          text-align: center;
+          position: relative;
+          box-shadow: 0 15px 40px rgba(0, 0, 0, 0.3); /* Deeper shadow */
+      }
+      .close-button {
+          color: #94a3b8; /* Softer close button color */
+          position: absolute;
+          top: 20px;
+          right: 25px;
+          font-size: 32px; /* Larger close button */
+          font-weight: bold;
+          transition: color 0.2s ease;
+      }
+      .close-button:hover,
+      .close-button:focus {
+          color: #334155; /* Darker on hover */
+          text-decoration: none;
+          cursor: pointer;
+      }
+
+      /* Quick Select Section Specifics */
+      .quick-select-section {
+          background-color: #e0f2fe; /* Tailwind blue-100 */
+          border: 1px solid #bfdbfe; /* Tailwind blue-200 */
+          border-radius: 12px;
+          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+          padding: 1.5rem;
+      }
+      .quick-select-section h3 {
+          color: #1e40af; /* Tailwind blue-800 */
+          margin-bottom: 1rem;
+      }
+      .quick-select-section.green {
+          background-color: #dcfce7; /* Tailwind green-100 */
+          border-color: #a7f3d0; /* Tailwind green-200 */
+      }
+      .quick-select-section.green h3 {
+          color: #166534; /* Tailwind green-800 */
+      }
+
+      /* Compilation Output Pre Tag */
+      pre#output {
+          background-color: #1f2937; /* Darker slate-800 */
+          color: #e2e8f0; /* Light text for contrast */
+          padding: 1.5rem;
+          border-radius: 10px;
+          max-height: 20rem; /* Consistent height */
+          font-size: 0.9rem;
+          line-height: 1.5;
+          border: 1px solid #475569; /* Subtle border */
+          box-shadow: inset 0 2px 5px rgba(0,0,0,0.2); /* Inner shadow for depth */
+      }
+
+    </style>
+    <script>
+      // Define pathUtils for client-side path manipulation
+      const pathUtils = {
+          join: function(...args) {
+              // Filter out empty strings and normalize backslashes to forward slashes
+              const parts = args.filter(Boolean).map(part => String(part).replace(/\\\\/g, '/'));
+              // Join the parts
+              let joinedPath = parts.join('/');
+              // Normalize multiple slashes to single slashes
+              joinedPath = joinedPath.replace(/\\/\\/+/g, '/');
+              // Handle leading slash: if the first non-empty part started with a slash,
+              // or if it's meant to be an absolute path (e.g., first arg was '/',),
+              // ensure the result starts with a single slash.
+              if (args[0] && String(args[0]).startsWith('/') && !joinedPath.startsWith('/')) {
+                  joinedPath = '/' + joinedPath;
+              }
+              // Remove trailing slash unless it's the root directory "/"
+              if (joinedPath.length > 1 && joinedPath.endsWith('/')) {
+                  joinedPath = joinedPath.slice(0, -1);
+              }
+              return joinedPath || '.'; // Return '.' for an empty path
+          },
+          basename: function(p, ext) {
+              let name = String(p).split('/').pop();
+              if (ext && typeof name === 'string' && name.endsWith(ext)) {
+                  return name.substring(0, name.length - ext.length);
+              }
+              return name;
+          },
+          extname: function(p) {
+              const strP = String(p);
+              const lastDot = strP.lastIndexOf('.');
+              if (lastDot === -1 || lastDot === strP.length - 1) return '';
+              const lastSlash = strP.lastIndexOf('/');
+              if (lastSlash > lastDot) return '';
+              return strP.substring(lastDot);
+          },
+          normalize: function(p) {
+              const parts = String(p).split('/').filter(Boolean); // Remove empty strings
+              const newParts = [];
+              for (const part of parts) {
+                  if (part === '.' || part === '') {
+                      continue;
+                  } else if (part === '..') {
+                      if (newParts.length > 0) {
+                          newParts.pop();
+                      }
+                  } else {
+                      newParts.push(part);
+                  }
+              }
+              // Reconstruct with leading slash if original path started with one
+              return (String(p).startsWith('/') ? '/' : '') + newParts.join('/');
+          }
+      };
+
+      const BASE_DIR_GLOBAL = "${req.effectiveBaseDir}"; // Make the current effective base directory accessible globally in client-side JS
+      const SERVER_ROOT_BASE_DIR_GLOBAL = "${req.baseDir}"; // Make the server's actual base directory accessible
+      const SELECTED_SERVER_ID_GLOBAL = "${selectedServerId}"; // Make selected server ID accessible
+      const SELECTED_MODULE_DIR_GLOBAL = "${req.session.selectedModuleDir || ''}"; // Make selected module directory accessible
+      // Function to show a generic message modal (defined in common head)
+      function showMessage(message) {
+        const modal = document.getElementById('messageModal');
+        const modalMessage = document.getElementById('message-modal-content');
+        modalMessage.textContent = message;
+        modal.style.display = 'flex';
+      }
+
+      // Function to close the generic message modal
+      function closeMessageModal() {
+        document.getElementById('messageModal').style.display = 'none';
+      }
+
+      // Function to update the selected server
+      async function updateSelectedServer(selectElement) {
+        const serverId = selectElement.value;
+        try {
+          const response = await fetch('/api/select-server', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ serverId }),
+          });
+          const result = await response.json();
+          if (result.success) {
+            window.location.reload(); // Reload page to apply new server's BASE_DIR and re-fetch tree
+          } else {
+            showMessage(result.error || 'Failed to select server.');
+          }
+        } catch (error) {
+          console.error('Error selecting server:', error);
+          showMessage('An error occurred while selecting the server.');
+        }
+      }
+
+      // Initial fetch for server list (if not pre-rendered) - useful for dynamic updates or if dropdown is added later
+      async function fetchAndRenderServerDropdown() {
+        try {
+          const response = await fetch('/api/servers');
+          const data = await response.json();
+          const serverSelect = document.getElementById('serverSelect');
+          if (serverSelect) {
+            serverSelect.innerHTML = data.servers.map(server => \`
+              <option value="\${server.id}" \${server.id === data.selectedServerId ? 'selected' : ''}>
+                \${server.name}
+              </option>
+            \`).join('');
+            document.getElementById('currentSelectedServer').textContent = 
+                data.servers.find(s => s.id === data.selectedServerId)?.name || 'None';
+          }
+        } catch (error) {
+          console.error('Error fetching servers:', error);
+          showMessage('Failed to load server list.');
+        }
+      }
+
+      document.addEventListener('DOMContentLoaded', fetchAndRenderServerDropdown);
+    </script>
+  </head>
+  <body class="bg-gray-50 min-h-screen flex flex-col items-center p-6 font-sans">
+
+    <!-- Oracle Logo -->
+    <img
+      src="https://upload.wikimedia.org/wikipedia/commons/5/50/Oracle_logo.svg"
+      alt="Oracle Logo"
+      class="logo"
+    />
+    <!-- Ziauddin Hospital Logo -->
+    <img
+      src="/opt/ebs_portal/1/zia.png"
+      alt="Ziauddin Hospital Logo"
+      class="logo2"
+    />
+
+    <main class="bg-white shadow-lg rounded-lg ${mainContainerMaxWidthClass} w-full p-8 space-y-6">
+      <h1 class="text-3xl font-extrabold text-gray-900 mb-4">${title}</h1>
+
+      <!-- Server Selection Dropdown -->
+      <div class="mb-4 flex items-center justify-between">
+        <label for="serverSelect" class="block text-gray-700 font-semibold mr-2">Remote Server:</label>
+        <select id="serverSelect" onchange="updateSelectedServer(this)"
+                class="flex-grow p-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-300">
+          ${serverOptions}
+        </select>
+        <p class="text-gray-600 ml-4">Current: <span class="font-bold" id="currentSelectedServer">${selectedServerName}</span></p>
+      </div>
+      <!-- Module Directory Display -->
+      <div class="mb-4 flex items-center justify-between">
+        <p class="text-gray-700 font-semibold mr-2">Current Module Directory:</p>
+        <p class="text-gray-600"><span class="font-bold" id="currentModuleDirDisplay">${req.selectedModuleDirName}</span></p>
+      </div>
+  `;
+}
+
+
+// --- Download Page Route ------------------------------------------------------
+// Renders the HTML page for downloading files with a file browser.
+app.get('/download', auth, (req, res) => {
+  if (!req.sshConfig || !req.effectiveBaseDir) {
+    return res.status(500).send(`
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>${renderCommonHeadAndServerSelect('Error', req)}</head>
+      <body class="bg-gray-50 min-h-screen flex flex-col items-center justify-center p-6 font-sans">
+        <main class="bg-white shadow-lg rounded-lg max-w-md w-full p-8 text-center space-y-4">
+          <h1 class="text-2xl font-bold text-red-600">Configuration Error</h1>
+          <p class="text-gray-600">No valid server or module directory is selected or configured. Please contact support or go back to main menu.</p>
+          <a href="/home" class="block w-full text-blue-600 underline hover:text-blue-800 font-semibold">Main Menu</a>
+        </main>
+      </body>
+      </html>
+    `);
+  }
+  res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  ${renderCommonHeadAndServerSelect('Download Files', req)}
+  <script>
+    const BASE_DIR = BASE_DIR_GLOBAL; // Use the dynamically set EFFECTIVE_BASE_DIR from the common head
+    const SERVER_ROOT_BASE_DIR = SERVER_ROOT_BASE_DIR_GLOBAL; // The actual server root
+    let currentPath = BASE_DIR;
+    let fileList = [];
+    let filteredList = [];
+    let currentPage = 1;
+    const itemsPerPage = 10;
+    let sortColumn = 'name';
+    let sortDirection = 'asc';
+
+    // Function to show a generic message modal (defined in common head)
+    // function showMessage(message) { ... }
+    // function closeMessageModal() { ... }
+
+    // Function to show the rename modal for server-side rename
+    function showServerRenameModal(originalPath, originalName) {
+      document.getElementById('renameOriginalFileNameDisplay').textContent = originalName;
+      document.getElementById('renameNewFileNameInput').value = originalName;
+      document.getElementById('renameServerOriginalPath').value = originalPath;
+      document.getElementById('renameServerModal').style.display = 'flex';
+    }
+
+    // Function to close the server-side rename modal
+    function closeServerRenameModal() {
+      document.getElementById('renameServerModal').style.display = 'none';
+    }
+
+    // Function to perform server-side rename
+    async function performServerRename() {
+      const originalPath = document.getElementById('renameServerOriginalPath').value;
+      const newFileName = document.getElementById('renameNewFileNameInput').value.trim();
+      const originalExtension = pathUtils.extname(originalPath); // Use pathUtils
+      const newExtension = pathUtils.extname(newFileName); // Use pathUtils
+
+      if (!newFileName) {
+        showMessage('Please enter a new file name.');
+        return;
+      }
+      // Basic validation: ensure the new file name retains the original extension
+      if (originalExtension && newExtension !== originalExtension) {
+        showMessage(\`The new file name must end with "\${originalExtension}".\`);
+        return;
+      }
+      if (newFileName.includes('/') || newFileName.includes('\\\\')) { // Prevent path traversal
+          showMessage('New file name cannot contain path separators.');
+          return;
+      }
+
+      try {
+          const response = await fetch('/api/rename', {
+              method: 'POST',
+              headers: {
+                  'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({ originalPath, newFileName })
+          });
+
+          const result = await response.json();
+
+          if (response.ok) {
+              showMessage(result.message);
+              closeServerRenameModal();
+              await loadTreeAndRender(); // Reload list to show renamed file
+          } else {
+              showMessage(result.error || 'Failed to rename file.');
+          }
+      } catch (error) {
+          console.error('Error during rename API call:', error);
+          showMessage('An error occurred during rename. Please try again.');
+      }
+    }
+
+
+    // Function to perform download with optional client-side rename
+    function performClientDownloadWithRename() {
+      const originalPath = document.getElementById('downloadRenameOriginalPath').value;
+      const newFileName = document.getElementById('downloadNewFileNameInput').value.trim();
+      const originalExtension = pathUtils.extname(originalPath); // Use pathUtils
+      const newExtension = pathUtils.extname(newFileName); // Use pathUtils
+
+      if (!newFileName) {
+        showMessage('Please enter a new file name for download.');
+        return;
+      }
+      if (originalExtension && newExtension !== originalExtension) {
+        showMessage(\`The new file name for download must end with "\${originalExtension}".\`);
+        return;
+      }
+      if (newFileName.includes('/') || newFileName.includes('\\\\')) {
+          showMessage('New file name for download cannot contain path separators.');
+          return;
+      }
+
+      const downloadUrl = \`/download/file?path=\${encodeURIComponent(originalPath)}&newFileName=\${encodeURIComponent(newFileName)}\`;
+      window.open(downloadUrl, '_blank');
+      closeDownloadRenameModal();
+    }
+
+    // Function to show the download with rename modal
+    function showDownloadRenameModal(originalPath, originalName) {
+      document.getElementById('downloadOriginalFileNameDisplay').textContent = originalName;
+      document.getElementById('downloadNewFileNameInput').value = originalName;
+      document.getElementById('downloadRenameOriginalPath').value = originalPath;
+      document.getElementById('downloadRenameModal').style.display = 'flex';
+    }
+
+    // Function to close the download with rename modal
+    function closeDownloadRenameModal() {
+      document.getElementById('downloadRenameModal').style.display = 'none';
+    }
+
+
+    // Utility function to format file size
+    function formatBytes(bytes, decimals = 2) {
+      if (bytes === 0) return '0 Bytes';
+      const k = 1024;
+      const dm = decimals < 0 ? 0 : decimals;
+      const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+    }
+
+    // Function to render breadcrumb navigation
+    function renderBreadcrumbs() {
+      const breadcrumbsDiv = document.getElementById('breadcrumbs');
+      breadcrumbsDiv.innerHTML = ''; // Clear previous breadcrumbs
+      
+      const parts = currentPath.split('/').filter(p => p !== '');
+      const baseDirParts = BASE_DIR.split('/').filter(p => p !== '');
+
+      // Always add the true server root if the effective BASE_DIR is a sub-directory
+      if (BASE_DIR !== SERVER_ROOT_BASE_DIR) {
+          const serverRootCrumb = document.createElement('a');
+          serverRootCrumb.href = '#';
+          serverRootCrumb.textContent = 'Server Root';
+          serverRootCrumb.className = 'text-blue-600 hover:underline';
+          serverRootCrumb.onclick = (e) => {
+              e.preventDefault();
+              navigateTo(SERVER_ROOT_BASE_DIR);
+          };
+          breadcrumbsDiv.appendChild(serverRootCrumb);
+
+          const spanSeparator = document.createElement('span');
+          spanSeparator.textContent = ' / ';
+          spanSeparator.className = 'mx-1 text-gray-500';
+          breadcrumbsDiv.appendChild(spanSeparator);
+      }
+
+
+      let currentCrumbsPath = BASE_DIR; // Start with the effective BASE_DIR
+
+      // Add "Module Root" breadcrumb (which is BASE_DIR)
+      const moduleRootCrumb = document.createElement('a');
+      moduleRootCrumb.href = '#';
+      moduleRootCrumb.textContent = 'Module Root';
+      moduleRootCrumb.className = 'text-blue-600 hover:underline';
+      moduleRootCrumb.onclick = (e) => {
+        e.preventDefault();
+        navigateTo(BASE_DIR);
+      };
+      breadcrumbsDiv.appendChild(moduleRootCrumb);
+
+      // Add other path segments relative to the effective BASE_DIR
+      let pathRelativeToBase = currentPath.substring(BASE_DIR.length);
+      const relativeParts = pathRelativeToBase.split('/').filter(p => p !== '');
+
+      for (let i = 0; i < relativeParts.length; i++) {
+        currentCrumbsPath = pathUtils.join(currentCrumbsPath, relativeParts[i]); // Use pathUtils.join
+
+        const spanSeparator = document.createElement('span');
+        spanSeparator.textContent = ' / ';
+        spanSeparator.className = 'mx-1 text-gray-500';
+        breadcrumbsDiv.appendChild(spanSeparator);
+
+        const a = document.createElement('a');
+        a.href = '#';
+        a.textContent = relativeParts[i];
+        a.className = 'text-blue-600 hover:underline';
+
+        const fullPathSegment = currentCrumbsPath; // This is already the full path
+        a.onclick = (e) => {
+          e.preventDefault();
+          navigateTo(fullPathSegment);
+        };
+        breadcrumbsDiv.appendChild(a);
+      }
+    }
+
+    // Function to navigate to a specific path and reset search/pagination
+    async function navigateTo(path) {
+      // Ensure navigation is always within the SERVER_ROOT_BASE_DIR
+      const normalizedPath = pathUtils.normalize(path); // Use pathUtils.normalize
+      const normalizedServerRoot = pathUtils.normalize(SERVER_ROOT_BASE_DIR); // Use pathUtils.normalize
+      if (!normalizedPath.startsWith(normalizedServerRoot)) {
+          showMessage('Navigation attempted outside the allowed server root directory.');
+          return;
+      }
+      currentPath = path;
+      currentPage = 1; // Reset to first page on navigation
+      document.getElementById('searchBar').value = ''; // Clear search bar on navigation
+      // Deselect any radio button if navigating manually
+      const radios = document.querySelectorAll('input[name="downloadPathSelect"]');
+      radios.forEach(radio => radio.checked = false);
+      await loadTreeAndRender(); // Load and render content for the new path
+    }
+
+    // New: Function to handle download path radio button selection
+    async function selectDownloadPath(path) {
+        currentPath = path; // The browser will display contents of this path
+        currentPage = 1;
+        document.getElementById('searchBar').value = ''; // Clear search bar
+        await loadTreeAndRender(); // Load tree for the new path
+    }
+
+
+    // Function to sort the list based on column and direction
+    function sortList(column) {
+      if (sortColumn === column) {
+        sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
+      } else {
+        sortColumn = column;
+        sortDirection = 'asc';
+      }
+
+      filteredList.sort((a, b) => {
+        let valA, valB;
+        if (sortColumn === 'name') {
+          valA = a.name.toLowerCase();
+          valB = b.name.toLowerCase();
+        } else if (sortColumn === 'size') {
+          valA = a.size;
+          valB = b.size;
+        } else if (sortColumn === 'date') {
+          valA = a.mtime;
+          valB = b.mtime;
+        }
+
+        if (valA < valB) return sortDirection === 'asc' ? -1 : 1;
+        if (valA > valB) return sortDirection === 'asc' ? 1 : -1;
+        return 0;
+      });
+      renderItems();
+    }
+
+    // Function to filter the list based on search input
+    function filterList() {
+      const searchTerm = document.getElementById('searchBar').value.toLowerCase();
+      filteredList = fileList.filter(item => item.name.toLowerCase().includes(searchTerm));
+      currentPage = 1; // Reset to first page after filtering
+      sortList(sortColumn); // Re-sort the filtered list
+    }
+
+    // Function to render the current page of items
+    function renderItems() {
+      const container = document.getElementById('tree-content');
+      container.innerHTML = ''; // Clear existing items
+
+      const startIndex = (currentPage - 1) * itemsPerPage;
+      const endIndex = startIndex + itemsPerPage;
+      const itemsToRender = filteredList.slice(startIndex, endIndex);
+
+      itemsToRender.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'tree-item py-1 border-b border-gray-100 last:border-b-0';
+
+        if (item.isDirectory) {
+          div.innerHTML = \`
+            <span class="icon text-blue-500">&#128193;</span> <!-- Folder icon -->
+            <span class="name text-blue-700 flex-grow" tabindex="0" role="button"
+                  onclick="navigateTo('\${item.path}')"
+                  onkeypress="if(event.key==='Enter'){navigateTo('\${item.path}')}">
+              \${item.name}
+            </span>
+            <span class="size text-gray-600">\${formatBytes(item.size)}</span>
+            <span class="date text-gray-600">\${new Date(item.mtime).toLocaleString()}</span>
+          \`;
+        } else {
+          // Only allow .fmb, .fmx, .rdf extensions for download
+          if (item.name.match(/\\.(fmb|fmx|rdf)$/i)) {
+            // Updated to include "Rename" button for fmx and rdf files
+            if (item.name.match(/\\.(fmx|rdf)$/i)) {
+                div.innerHTML = \`
+                    <span class="icon text-gray-500">&#128196;</span> <!-- File icon -->
+                    <span class="name text-blue-600 flex-grow">\${item.name}</span>
+                    <div class="ml-2 flex space-x-2">
+                        <button onclick="showServerRenameModal('\${item.path}', '\${item.name}')"
+                                class="px-2 py-0.5 bg-blue-600 text-white rounded-md text-xs hover:bg-blue-700">
+                            Rename
+                        </button>
+                        <button onclick="showDownloadRenameModal('\${item.path}', '\${item.name}')"
+                                class="px-2 py-0.5 bg-green-600 text-white rounded-md text-xs hover:bg-green-700">
+                            Download As
+                        </button>
+                        <a href="/download/file?path=\${encodeURIComponent(item.path)}"
+                           target="_blank" rel="noopener noreferrer"
+                           class="px-2 py-0.5 bg-gray-600 text-white rounded-md text-xs hover:bg-gray-700">
+                            Download
+                        </a>
+                    </div>
+                    <span class="size text-gray-600 ml-2">\${formatBytes(item.size)}</span>
+                    <span class="date text-gray-600 ml-2">\${new Date(item.mtime).toLocaleString()}</span>
+                \`;
+            } else { // For .fmb files, keep direct download
+                div.innerHTML = \`
+                    <span class="icon text-gray-500">&#128196;</span> <!-- File icon -->
+                    <a class="name text-blue-600 flex-grow" href="/download/file?path=\${encodeURIComponent(item.path)}"
+                       target="_blank" rel="noopener noreferrer">
+                      \${item.name}
+                    </a>
+                    <span class="size text-gray-600">\${formatBytes(item.size)}</span>
+                    <span class="date text-gray-600">\${new Date(item.mtime).toLocaleString()}</span>
+                \`;
+            }
+          } else {
+            return; // Skip unsupported file types
+          }
+        }
+        container.appendChild(div);
+      });
+      updatePaginationControls();
+    }
+
+    // Function to update pagination controls (buttons and page info)
+    function updatePaginationControls() {
+      const prevBtn = document.getElementById('prevPage');
+      const nextBtn = document.getElementById('nextPage');
+      const pageInfo = document.getElementById('pageInfo');
+
+      const totalPages = Math.ceil(filteredList.length / itemsPerPage);
+      pageInfo.textContent = \`Page \${currentPage} of \${totalPages === 0 ? 1 : totalPages}\`;
+
+      prevBtn.disabled = currentPage === 1;
+      nextBtn.disabled = currentPage === totalPages || totalPages === 0;
+    }
+
+    // Pagination navigation functions
+    function goToPrevPage() {
+      if (currentPage > 1) {
+        currentPage--;
+        renderItems();
+      }
+    }
+
+    function goToNextPage() {
+      const totalPages = Math.ceil(filteredList.length / itemsPerPage);
+      if (currentPage < totalPages) {
+        currentPage++;
+        renderItems();
+      }
+    }
+
+    // Loads tree data from the server and renders it
+    async function loadTreeAndRender() {
+      try {
+        const res = await fetch('/api/tree?path=' + encodeURIComponent(currentPath));
+        if (!res.ok) {
+          const errorData = await res.json();
+          showMessage('Failed to load directory: ' + errorData.error);
+          return;
+        }
+        fileList = await res.json();
+        filterList(); // Apply initial filter and sorting
+        renderBreadcrumbs(); // Render breadcrumbs after path is set
+      } catch (e) {
+        showMessage('Error fetching directory contents: ' + e.message);
+      }
+    }
+
+    // Initial load when DOM is ready and event listeners setup
+    document.addEventListener('DOMContentLoaded', () => {
+      // Pre-select the radio button if a module directory is already set in the session
+      if (SELECTED_MODULE_DIR_GLOBAL) {
+          const radio = document.querySelector(\`input[name="downloadPathSelect"][value="\${SELECTED_MODULE_DIR_GLOBAL}"]\`);
+          if (radio) {
+              radio.checked = true;
+              currentPath = BASE_DIR_GLOBAL; // Set currentPath to the effective base dir
+          } else {
+              // Fallback to server root if selected module not in quick list
+              const serverRootRadio = document.querySelector('input[name="downloadPathSelect"][value=""]');
+              if (serverRootRadio) {
+                  serverRootRadio.checked = true;
+                  currentPath = SERVER_ROOT_BASE_DIR_GLOBAL;
+              }
+          }
+      } else {
+          // If no module is selected, ensure the 'Server Root' option is checked by default
+          const serverRootRadio = document.querySelector('input[name="downloadPathSelect"][value=""]');
+          if (serverRootRadio) {
+              serverRootRadio.checked = true;
+              currentPath = SERVER_ROOT_BASE_DIR_GLOBAL;
+          }
+      }
+
+      loadTreeAndRender();
+
+      // Setup sortable headers
+      document.getElementById('sortByName').onclick = () => sortList('name');
+      document.getElementById('sortBySize').onclick = () => sortList('size');
+      document.getElementById('sortByDate').onclick = () => sortList('date');
+
+      // Setup pagination buttons
+      document.getElementById('prevPage').onclick = goToPrevPage;
+      document.getElementById('nextPage').onclick = goToNextPage;
+    });
+  </script>
+</head>
+<body class="bg-gray-50 min-h-screen flex flex-col items-center p-6 font-sans">
+  ${/* Main content wrapper starts here, opened by renderCommonHeadAndServerSelect */''}
+    <!-- MARK: Download Directory Quick Select Section -->
+    <div class="mb-6 w-full quick-select-section">
+      <h3 class="font-semibold text-lg mb-3">Select Directory Quickly:</h3>
+      <div class="flex flex-wrap gap-x-6 gap-y-2 radio-group">
+        <!-- Option for Server Root -->
+        <label class="inline-flex items-center">
+          <input type="radio" name="downloadPathSelect" value="${req.baseDir}" class="form-radio text-blue-600 h-4 w-4"
+                 onchange="selectDownloadPath(this.value)">
+          <span class="ml-2 text-gray-700">Server Root (${req.baseDir})</span>
+        </label>
+        <!-- Dynamically generated module directory radios -->
+        ${moduleDirectories.map(mod => `
+          <label class="inline-flex items-center">
+            <input type="radio" name="downloadPathSelect" value="${req.baseDir}/${mod.relativePath}" class="form-radio text-blue-600 h-4 w-4" onchange="selectDownloadPath(this.value)">
+            <span class="ml-2 text-gray-700">${mod.name}</span>
+          </label>
+        `).join('')}
+      </div>
+    </div>
+
+    <!-- Breadcrumb Navigation -->
+    <nav class="text-sm font-medium text-gray-700 mb-4 bg-gray-100 p-3 rounded-md w-full border border-gray-200" aria-label="Breadcrumb">
+      <ol class="list-none p-0 inline-flex" id="breadcrumbs"></ol>
+    </nav>
+
+    <!-- Search/Filter Bar -->
+    <div class="mb-4 w-full">
+      <input type="text" id="searchBar" oninput="filterList()"
+             placeholder="Search files and folders..."
+             class="w-full" />
+    </div>
+
+    <!-- File List Headers -->
+    <div class="flex font-semibold text-gray-700 border-b-2 border-gray-200 pb-2 mb-2 w-full">
+      <span class="icon w-8"></span>
+      <span class="sortable-header flex-grow" id="sortByName">Name &#9660;</span>
+      <span class="sortable-header w-32 text-right" id="sortBySize">Size &#9660;</span>
+      <span class="sortable-header w-48 text-right" id="sortByDate">Last Modified &#9660;</span>
+    </div>
+
+    <!-- File Browser Content -->
+    <div id="tree-content" class="tree-container w-full">
+      <!-- File/folder items will be rendered here by JavaScript -->
+      <p class="text-gray-500 text-center py-4">Loading files...</p>
+    </div>
+
+    <!-- Pagination Controls -->
+    <div class="flex justify-between items-center mt-4 pagination-controls w-full">
+      <button id="prevPage">Previous</button>
+      <span id="pageInfo" class="text-gray-700">Page 1 of 1</span>
+      <button id="nextPage">Next</button>
+    </div>
+
+    <a href="/home"
+       class="text-blue-600 underline hover:text-blue-800 font-semibold text-center block mt-6">
+        &larr; Back to Main Menu
+    </a>
+  </main>
+
+  <!-- Custom Modal for Server-Side Rename -->
+  <div id="renameServerModal" class="modal">
+    <div class="modal-content">
+      <span class="close-button" onclick="closeServerRenameModal()">&times;</span>
+      <h2 class="text-xl font-bold mb-4">Rename File on Server</h2>
+      <p class="mb-2 text-gray-700">Original File: <span id="renameOriginalFileNameDisplay" class="font-semibold"></span></p>
+      <label for="renameNewFileNameInput" class="block text-left text-sm font-medium text-gray-700">New Name:</label>
+      <input type="text" id="renameNewFileNameInput"
+             class="mt-1 block w-full p-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm mb-4"
+             placeholder="Enter new file name (e.g., my_report_new.rdf)" />
+      <input type="hidden" id="renameServerOriginalPath" />
+      <div class="flex justify-end space-x-3">
+        <button onclick="closeServerRenameModal()" class="px-4 py-2 bg-gray-400 text-white rounded-md hover:bg-gray-500 action-button">Cancel</button>
+        <button onclick="performServerRename()" class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 action-button">Rename</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Custom Modal for Download with Client-Side Rename (Download As) -->
+  <div id="downloadRenameModal" class="modal">
+    <div class="modal-content">
+      <span class="close-button" onclick="closeDownloadRenameModal()">&times;</span>
+      <h2 class="text-xl font-bold mb-4">Download File As...</h2>
+      <p class="mb-2 text-gray-700">Original File: <span id="downloadOriginalFileNameDisplay" class="font-semibold"></span></p>
+      <label for="downloadNewFileNameInput" class="block text-left text-sm font-medium text-gray-700">Download As Name:</label>
+      <input type="text" id="downloadNewFileNameInput"
+             class="mt-1 block w-full p-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 sm:text-sm mb-4"
+             placeholder="Enter desired file name for download" />
+      <input type="hidden" id="downloadRenameOriginalPath" />
+      <div class="flex justify-end space-x-3">
+        <button onclick="closeDownloadRenameModal()" class="px-4 py-2 bg-gray-400 text-white rounded-md hover:bg-gray-500 action-button">Cancel</button>
+        <button onclick="performClientDownloadWithRename()" class="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 action-button">Download</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic Message Modal (for alerts) -->
+  <div id="messageModal" class="modal">
+    <div class="modal-content">
+      <span class="close-button" onclick="closeMessageModal()">&times;</span>
+      <p id="message-modal-content" class="text-lg font-semibold"></p>
+      <button onclick="closeMessageModal()" class="mt-4 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 action-button">OK</button>
+    </div>
+  </div>
+</body>
+</html>`);
+});
+
+// --- Download file route (updated to handle newFileName) ------------------------------
+// Handles the actual file download request via SFTP.
+app.get('/download/file', auth, (req, res) => {
+  const filePath = req.query.path;
+  const newFileName = req.query.newFileName; // New: Get the new file name from query
+  const fileName = newFileName || path.posix.basename(filePath); // Use newFileName if provided, else original
+  const username = req.clientUsername;
+  const url = req.originalUrl;
+  const EFFECTIVE_BASE_DIR = req.effectiveBaseDir; // Use dynamic effectiveBaseDir
+  const SSH_CONFIG = req.sshConfig; // Use dynamic SSH_CONFIG
+  let remotePath = ''; // Initialize remotePath here
+
+  if (!SSH_CONFIG || !EFFECTIVE_BASE_DIR) {
+    logActivity(username, url, `Download error: Server configuration not loaded or effective base directory not set for file ${filePath}`);
+    return res.status(500).send('Server configuration not loaded or effective base directory not set.');
+  }
+
+  // Path validation to ensure it's within the allowed effective base directory and has allowed extensions
+  const normalizedFilePath = path.posix.normalize(filePath);
+  const normalizedEffectiveBaseDir = path.posix.normalize(EFFECTIVE_BASE_DIR);
+
+  if (!normalizedFilePath.startsWith(normalizedEffectiveBaseDir)) {
+    logActivity(username, url, `Attempted download with invalid file path: ${filePath} outside effective base dir ${EFFECTIVE_BASE_DIR} on server ${req.selectedServerName}`);
+    return res.status(400).send(`Invalid file path. Must start with ${EFFECTIVE_BASE_DIR}`);
+  }
+  if (!filePath.match(/\.(fmb|fmx|rdf)$/i)) {
+    logActivity(username, url, `Attempted download of forbidden file type: ${filePath} on server ${req.selectedServerName}`);
+    return res.status(403).send('Forbidden file type');
+  }
+
+  // Server-side validation for newFileName
+  if (newFileName) {
+      const originalExt = path.extname(filePath).toLowerCase();
+      const newExt = path.extname(newFileName).toLowerCase();
+      if (newExt !== originalExt) {
+          logActivity(username, url, `Attempted download with mismatched renamed file extension: original "${originalExt}", new "${newExt}" for file "${filePath}" on server ${req.selectedServerName}`);
+          return res.status(400).send('New file name must retain original extension.');
+      }
+      if (newFileName.includes('/') || newFileName.includes('\\')) {
+          logActivity(username, url, `Attempted download with new file name containing path separators: "${newFileName}" for file "${filePath}" on server ${req.selectedServerName}`);
+          return res.status(400).send('New file name cannot contain path separators.');
+      }
+  }
+
+
+  const conn = new Client();
+  conn.on('ready', () => {
+    conn.sftp((err, sftp) => {
+      if (err) {
+        logActivity(username, url, `SFTP error during download of "${filePath}" on server ${req.selectedServerName}: ${err.message}`);
+        conn.end();
+        return res.status(500).send('SFTP error');
+      }
+      const stream = sftp.createReadStream(filePath);
+      // Set Content-Disposition header to prompt download with the original filename
+      res.setHeader('Content-Disposition', `attachment; filename=${fileName}`);
+      stream.pipe(res); // Pipe the file stream directly to the response
+      stream.on('close', () => {
+        conn.end(); // Close SSH connection when stream ends
+        logActivity(username, url, `Successfully downloaded file "${fileName}" from "${filePath}" on server ${req.selectedServerName}`);
+      });
+      stream.on('error', (streamErr) => { // Added streamErr parameter
+        conn.end();
+        logActivity(username, url, `Error reading file "${fileName}" from "${filePath}" during download on server ${req.selectedServerName}: ${streamErr.message}`);
+        res.status(500).send('Error reading file');
+      });
+    });
+  }).on('error', (connErr) => { // Added connErr parameter
+    logActivity(username, url, `SSH connection error during download of "${filePath}" on server ${req.selectedServerName}: ${connErr.message}`);
+    res.status(500).send('SSH connection error');
+  }).connect(SSH_CONFIG);
+});
+
+// --- New API endpoint for Server-Side Rename ---------------------------------
+app.post('/api/rename', auth, async (req, res) => {
+  const { originalPath, newFileName } = req.body;
+  const username = req.clientUsername;
+  const url = req.originalUrl;
+  const EFFECTIVE_BASE_DIR = req.effectiveBaseDir; // Use dynamic effectiveBaseDir
+  const SSH_CONFIG = req.sshConfig; // Use dynamic SSH_CONFIG
+
+  if (!SSH_CONFIG || !EFFECTIVE_BASE_DIR) {
+    logActivity(username, url, `Rename error: Server configuration not loaded or effective base directory not set for file ${originalPath}`);
+    return res.status(500).json({ error: 'Server configuration not loaded or effective base directory not set.' });
+  }
+
+  // Basic validation
+  if (!originalPath || !newFileName) {
+    logActivity(username, url, `Attempted rename with missing originalPath or newFileName. originalPath: ${originalPath}, newFileName: ${newFileName} on server ${req.selectedServerName}`);
+    return res.status(400).json({ error: 'Original path and new file name are required.' });
+  }
+
+  // Path validation to ensure it's within the allowed effective base directory
+  const normalizedOriginalPath = path.posix.normalize(originalPath);
+  const normalizedEffectiveBaseDir = path.posix.normalize(EFFECTIVE_BASE_DIR);
+
+  if (!normalizedOriginalPath.startsWith(normalizedEffectiveBaseDir)) {
+    logActivity(username, url, `Attempted rename with invalid original path: ${originalPath} outside effective base dir ${EFFECTIVE_BASE_DIR} on server ${req.selectedServerName}`);
+    return res.status(400).json({ error: `Invalid original file path. Must start with ${EFFECTIVE_BASE_DIR}` });
+  }
+
+  // File extension validation for rename
+  const allowedExtensions = ['.fmx', '.rdf'];
+  const originalExt = path.extname(originalPath).toLowerCase();
+  const newExt = path.extname(newFileName).toLowerCase();
+
+  if (!allowedExtensions.includes(originalExt)) {
+    logActivity(username, url, `Attempted rename of unsupported file type: ${originalPath} on server ${req.selectedServerName}`);
+    return res.status(403).json({ error: 'Only .fmx and .rdf files can be renamed on the server.' });
+  }
+  if (newExt !== originalExt) {
+    logActivity(username, url, `Attempted rename with mismatched new file extension: original "${originalExt}", new "${newExt}" for file "${originalPath}" on server ${req.selectedServerName}`);
+    return res.status(400).json({ error: `New file name must retain original extension (.${originalExt.substring(1)}).` });
+  }
+  if (newFileName.includes('/') || newFileName.includes('\\')) {
+    logActivity(username, url, `Attempted rename with new file name containing path separators: "${newFileName}" for file "${originalPath}" on server ${req.selectedServerName}`);
+    return res.status(400).json({ error: 'New file name cannot contain path separators.' });
+  }
+
+  const newPath = path.posix.join(path.posix.dirname(originalPath), newFileName);
+
+  const conn = new Client();
+  conn.on('ready', () => {
+    conn.sftp((err, sftp) => {
+      if (err) {
+        logActivity(username, url, `SFTP error during rename operation for "${originalPath}" to "${newPath}" on server ${req.selectedServerName}: ${err.message}`);
+        conn.end();
+        return res.status(500).json({ error: 'SFTP connection error.' });
+      }
+
+      sftp.rename(originalPath, newPath, (renameErr) => {
+        conn.end();
+        if (renameErr) {
+          logActivity(username, url, `Failed to rename "${originalPath}" to "${newPath}" on server ${req.selectedServerName}: ${renameErr.message}`);
+          return res.status(500).json({ error: `Failed to rename file: ${renameErr.message}` });
+        }
+        logActivity(username, url, `Successfully renamed "${originalPath}" to "${newPath}" on server ${req.selectedServerName}`);
+        res.json({ success: true, message: `File renamed successfully to "${newFileName}".` });
+      });
+    });
+  }).on('error', (connErr) => {
+    logActivity(username, url, `SSH connection error during rename setup for "${originalPath}" on server ${req.selectedServerName}: ${connErr.message}`);
+    res.status(500).json({ error: 'SSH connection error.' });
+  }).connect(SSH_CONFIG);
+});
+
+
+// --- Upload Page Route --------------------------------------------------------
+// Renders the HTML page for uploading files, including a directory browser.
+app.get('/upload', auth, (req, res) => {
+  if (!req.sshConfig || !req.effectiveBaseDir) {
+    return res.status(500).send(`
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>${renderCommonHeadAndServerSelect('Error', req)}</head>
+      <body class="bg-gray-50 min-h-screen flex flex-col items-center justify-center p-6 font-sans">
+        <main class="bg-white shadow-lg rounded-lg max-w-md w-full p-8 text-center space-y-4">
+          <h1 class="text-2xl font-bold text-red-600">Configuration Error</h1>
+          <p class="text-gray-600">No valid server or module directory is selected or configured. Please contact support or go back to main menu.</p>
+          <a href="/home" class="block w-full text-blue-600 underline hover:text-blue-800 font-semibold">Main Menu</a>
+        </main>
+      </body>
+      </html>
+    `);
+  }
+  res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  ${renderCommonHeadAndServerSelect('Upload File', req)}
+  <script>
+    const BASE_DIR = BASE_DIR_GLOBAL; // Use the dynamically set EFFECTIVE_BASE_DIR from the common head
+    const SERVER_ROOT_BASE_DIR = SERVER_ROOT_BASE_DIR_GLOBAL; // The actual server root
+    let currentPath = BASE_DIR;
+    let fileList = [];
+    let filteredList = [];
+    let currentPage = 1;
+    const itemsPerPage = 10;
+    let sortColumn = 'name';
+    let sortDirection = 'asc';
+    let selectedItemElement = null;
+    let selectedDir = BASE_DIR; // Initialize selectedDir with BASE_DIR
+
+    // Function to show a custom modal message (defined in common head)
+    // function showMessage(message) { ... }
+    // function closeMessage() { ... }
+
+
+    // Utility function to format file size (re-used)
+    function formatBytes(bytes, decimals = 2) {
+      if (bytes === 0) return '0 Bytes';
+      const k = 1024;
+      const dm = decimals < 0 ? 0 : decimals;
+      const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+    }
+
+    // Function to render breadcrumb navigation (re-used)
+    function renderBreadcrumbs() {
+      const breadcrumbsDiv = document.getElementById('breadcrumbs');
+      breadcrumbsDiv.innerHTML = '';
+      const parts = currentPath.split('/').filter(p => p !== '');
+      const baseDirParts = BASE_DIR.split('/').filter(p => p !== '');
+
+      // Always add the true server root if the effective BASE_DIR is a sub-directory
+      if (BASE_DIR !== SERVER_ROOT_BASE_DIR) {
+          const serverRootCrumb = document.createElement('a');
+          serverRootCrumb.href = '#';
+          serverRootCrumb.textContent = 'Server Root';
+          serverRootCrumb.className = 'text-blue-600 hover:underline';
+          serverRootCrumb.onclick = (e) => {
+              e.preventDefault();
+              navigateTo(SERVER_ROOT_BASE_DIR);
+          };
+          breadcrumbsDiv.appendChild(serverRootCrumb);
+
+          const spanSeparator = document.createElement('span');
+          spanSeparator.textContent = ' / ';
+          spanSeparator.className = 'mx-1 text-gray-500';
+          breadcrumbsDiv.appendChild(spanSeparator);
+      }
+
+
+      let currentCrumbsPath = BASE_DIR; // Start with the effective BASE_DIR
+
+      // Add "Module Root" breadcrumb (which is BASE_DIR)
+      const moduleRootCrumb = document.createElement('a');
+      moduleRootCrumb.href = '#';
+      moduleRootCrumb.textContent = 'Module Root';
+      moduleRootCrumb.className = 'text-blue-600 hover:underline';
+      moduleRootCrumb.onclick = (e) => {
+        e.preventDefault();
+        navigateTo(BASE_DIR);
+      };
+      breadcrumbsDiv.appendChild(moduleRootCrumb);
+
+      // Add other path segments relative to the effective BASE_DIR
+      let pathRelativeToBase = currentPath.substring(BASE_DIR.length);
+      const relativeParts = pathRelativeToBase.split('/').filter(p => p !== '');
+
+
+      for (let i = 0; i < relativeParts.length; i++) {
+        currentCrumbsPath = pathUtils.join(currentCrumbsPath, relativeParts[i]); // Use pathUtils.join
+
+        const spanSeparator = document.createElement('span');
+        spanSeparator.textContent = ' / ';
+        spanSeparator.className = 'mx-1 text-gray-500';
+        breadcrumbsDiv.appendChild(spanSeparator);
+
+        const a = document.createElement('a');
+        a.href = '#';
+        a.textContent = relativeParts[i];
+        a.className = 'text-blue-600 hover:underline';
+
+        const fullPathSegment = currentCrumbsPath; // This is already the full path
+        a.onclick = (e) => {
+          e.preventDefault();
+          navigateTo(fullPathSegment);
+        };
+        breadcrumbsDiv.appendChild(a);
+      }
+    }
+
+    // Function to navigate to a specific path and clear search/selection
+    async function navigateTo(path) {
+      // Ensure navigation is always within the SERVER_ROOT_BASE_DIR
+      const normalizedPath = pathUtils.normalize(path); // Use pathUtils.normalize
+      const normalizedServerRoot = pathUtils.normalize(SERVER_ROOT_BASE_DIR); // Use pathUtils.normalize
+      if (!normalizedPath.startsWith(normalizedServerRoot)) {
+          showMessage('Navigation attempted outside the allowed server root directory.');
+          return;
+      }
+      currentPath = path;
+      currentPage = 1;
+      // selectedDir is updated by selectDirectory or initialized by DOMContentLoaded
+      document.getElementById('selectedDir').textContent = 'Selected Directory: ' + selectedDir; // Update display based on current selection
+      document.getElementById('destInput').value = selectedDir; // Update hidden input
+      if (selectedItemElement) {
+        selectedItemElement.classList.remove('selected');
+        selectedItemElement = null;
+      }
+      document.getElementById('searchBar').value = ''; // Clear search bar on navigation
+      // Deselect any radio button if navigating manually
+      const radios = document.querySelectorAll('input[name="uploadPathSelect"]');
+      radios.forEach(radio => radio.checked = false);
+      await loadTreeAndRender();
+    }
+
+    // New: Function to handle upload path radio button selection
+    async function selectUploadPath(path) {
+        currentPath = path; // The browser will display contents of this path
+        currentPage = 1;
+        document.getElementById('searchBar').value = ''; // Clear search bar
+        selectedDir = path; // Also set the selected directory for upload
+        document.getElementById('selectedDir').textContent = 'Selected Directory: ' + selectedDir;
+        document.getElementById('destInput').value = selectedDir;
+
+        if (selectedItemElement) {
+            selectedItemElement.classList.remove('selected');
+            selectedItemElement = null;
+        }
+        await loadTreeAndRender(); // Load tree for the new path
+    }
+
+
+    // Function to sort the list (re-used)
+    function sortList(column) {
+      if (sortColumn === column) {
+        sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
+      } else {
+        sortColumn = column;
+        sortDirection = 'asc';
+      }
+
+      filteredList.sort((a, b) => {
+        let valA, valB;
+        if (sortColumn === 'name') {
+          valA = a.name.toLowerCase();
+          valB = b.name.toLowerCase();
+        } else if (sortColumn === 'size') {
+          valA = a.size;
+          valB = b.size;
+        } else if (column === 'date') {
+          valA = a.mtime;
+          valB = b.mtime;
+        }
+
+        if (valA < valB) return sortDirection === 'asc' ? -1 : 1;
+        if (valA > valB) return sortDirection === 'asc' ? 1 : -1;
+        return 0;
+      });
+      renderItems();
+    }
+
+    // Function to filter the list based on search input (re-used)
+    function filterList() {
+      const searchTerm = document.getElementById('searchBar').value.toLowerCase();
+      // Ensure only directories are in fileList (original data) when filtering for upload
+      // fileList = fileList.filter(item => item.isDirectory); // This line filtered out folders that were already loaded
+      filteredList = fileList.filter(item => item.isDirectory && item.name.toLowerCase().includes(searchTerm));
+      currentPage = 1;
+      sortList(sortColumn);
+    }
+
+    // Function to render the current page of items
+    function renderItems() {
+      const container = document.getElementById('tree-content');
+      container.innerHTML = '';
+
+      const startIndex = (currentPage - 1) * itemsPerPage;
+      const endIndex = startIndex + itemsPerPage;
+      const itemsToRender = filteredList.slice(startIndex, endIndex);
+
+      itemsToRender.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'tree-item folder py-1 border-b border-gray-100 last:border-b-0';
+        if (selectedDir === item.path) { // Apply 'selected' class if this is the chosen directory
+            div.classList.add('selected');
+            selectedItemElement = div; // Update reference to selected element
+        }
+
+        div.innerHTML = \`
+          <span class="icon text-blue-500">&#128193;</span> <!-- Folder icon -->
+          <span class="name text-blue-700 flex-grow" tabindex="0" role="button"
+                  onclick="handleFolderClick(this, '\${item.path}')"
+                  onkeypress="if(event.key==='Enter'){handleFolderClick(this, '\${item.path}')}">
+            \${item.name}
+          </span>
+          <span class="size text-gray-600">\${formatBytes(item.size)}</span>
+          <span class="date text-gray-600">\${new Date(item.mtime).toLocaleString()}</span>
+        \`;
+        container.appendChild(div);
+      });
+      updatePaginationControls();
+    }
+
+    // Handle folder click for selection or navigation
+    function handleFolderClick(element, path) {
+        // Select the folder as the destination
+        selectDirectory(element, path);
+        // Then, navigate into the clicked folder to browse its contents
+        navigateTo(path);
+    }
+
+    // Function to select a directory for upload
+    function selectDirectory(element, path) {
+        if (selectedItemElement) {
+            selectedItemElement.classList.remove('selected');
+        }
+        selectedItemElement = element.closest('.tree-item'); // Get the parent .tree-item div
+        selectedItemElement.classList.add('selected');
+
+        selectedDir = path;
+        document.getElementById('selectedDir').textContent = 'Selected Directory: ' + selectedDir;
+        document.getElementById('destInput').value = selectedDir;
+        // Deselect any radio button when a directory is selected manually
+        const radios = document.querySelectorAll('input[name="uploadPathSelect"]');
+        radios.forEach(radio => radio.checked = false);
+    }
+
+
+    // Function to update pagination controls (re-used)
+    function updatePaginationControls() {
+      const prevBtn = document.getElementById('prevPage');
+      const nextBtn = document.getElementById('nextPage');
+      const pageInfo = document.getElementById('pageInfo');
+
+      const totalPages = Math.ceil(filteredList.length / itemsPerPage);
+      pageInfo.textContent = \`Page \${currentPage} of \${totalPages === 0 ? 1 : totalPages}\`;
+
+      prevBtn.disabled = currentPage === 1;
+      nextBtn.disabled = currentPage === totalPages || totalPages === 0;
+    }
+
+    // Pagination navigation functions (re-used)
+    function goToPrevPage() {
+      if (currentPage > 1) {
+        currentPage--;
+        renderItems();
+      }
+    }
+
+    function goToNextPage() {
+      const totalPages = Math.ceil(filteredList.length / itemsPerPage);
+      if (currentPage < totalPages) {
+        currentPage++;
+        renderItems();
+      }
+    }
+
+    // Load tree data and render it
+    async function loadTreeAndRender() {
+      try {
+        const res = await fetch('/api/tree?path=' + encodeURIComponent(currentPath));
+        if (!res.ok) {
+          const errorData = await res.json();
+          showMessage('Failed to load directory: ' + errorData.error);
+          return;
+        }
+        const data = await res.json();
+        fileList = data.filter(item => item.isDirectory); // Only show directories for upload
+        filterList();
+        renderBreadcrumbs();
+      } catch (e) {
+        showMessage('Error fetching directory contents: ' + e.message);
+      }
+    }
+
+    // Client-side form validation before submission
+    function validateUploadForm() {
+        const fileInput = document.getElementById('file');
+        const destInput = document.getElementById('destInput');
+
+        if (!fileInput.files.length) {
+            showMessage('Please select a file to upload.');
+            return false;
+        }
+
+        // Validate that the destination is within the effective base directory
+        const normalizedDest = pathUtils.normalize(destInput.value); // Use pathUtils.normalize
+        const normalizedBaseDir = pathUtils.normalize(BASE_DIR); // Use pathUtils.normalize
+        if (!destInput.value || !normalizedDest.startsWith(normalizedBaseDir)) {
+            showMessage('Please select a valid destination directory within the current module directory: ' + BASE_DIR);
+            return false;
+        }
+
+        return true;
+    }
+
+
+    // Initial load when DOM is ready
+    document.addEventListener('DOMContentLoaded', () => {
+      // Initialize selected directory display and hidden input
+      // If a module directory was selected, BASE_DIR will already be that path.
+      // So, selectedDir should start as BASE_DIR.
+      selectedDir = BASE_DIR_GLOBAL;
+      document.getElementById('selectedDir').textContent = 'Selected Directory: ' + BASE_DIR_GLOBAL;
+      document.getElementById('destInput').value = BASE_DIR_GLOBAL;
+
+      // Pre-select the radio button if a module directory is already set in the session
+      if (SELECTED_MODULE_DIR_GLOBAL) {
+          const radio = document.querySelector(\`input[name="uploadPathSelect"][value="\${SELECTED_MODULE_DIR_GLOBAL}"]\`);
+          if (radio) {
+              radio.checked = true;
+              currentPath = BASE_DIR_GLOBAL; // Set currentPath to the effective base dir
+              selectedDir = BASE_DIR_GLOBAL; // Also update selectedDir
+              document.getElementById('selectedDir').textContent = 'Selected Directory: ' + selectedDir;
+              document.getElementById('destInput').value = selectedDir;
+          } else {
+              // Fallback to server root if selected module not in quick list
+              const serverRootRadio = document.querySelector('input[name="uploadPathSelect"][value=""]');
+              if (serverRootRadio) {
+                  serverRootRadio.checked = true;
+                  currentPath = SERVER_ROOT_BASE_DIR_GLOBAL;
+                  selectedDir = SERVER_ROOT_BASE_DIR_GLOBAL;
+                  document.getElementById('selectedDir').textContent = 'Selected Directory: ' + selectedDir;
+                  document.getElementById('destInput').value = selectedDir;
+              }
+          }
+      } else {
+          // If no module is selected, ensure the 'Server Root' option is checked by default
+          const serverRootRadio = document.querySelector('input[name="uploadPathSelect"][value=""]');
+          if (serverRootRadio) {
+              serverRootRadio.checked = true;
+              currentPath = SERVER_ROOT_BASE_DIR_GLOBAL;
+              selectedDir = SERVER_ROOT_BASE_DIR_GLOBAL;
+              document.getElementById('selectedDir').textContent = 'Selected Directory: ' + selectedDir;
+              document.getElementById('destInput').value = selectedDir;
+          }
+      }
+
+      loadTreeAndRender();
+
+      document.getElementById('sortByName').onclick = () => sortList('name');
+      document.getElementById('sortBySize').onclick = () => sortList('size');
+      document.getElementById('sortByDate').onclick = () => sortList('date');
+
+      document.getElementById('prevPage').onclick = goToPrevPage;
+      document.getElementById('nextPage').onclick = goToNextPage;
+
+      // Attach validation to the form's submit event
+      document.querySelector('form').addEventListener('submit', function(event) {
+          if (!validateUploadForm()) {
+              event.preventDefault(); // Stop the form from submitting if validation fails
+          }
+      });
+    });
+  </script>
+</head>
+<body class="bg-gray-50 min-h-screen flex flex-col items-center p-6 font-sans">
+  ${/* Main content wrapper starts here, opened by renderCommonHeadAndServerSelect */''}
+    <!-- MARK: Upload Directory Quick Select Section -->
+    <div class="mb-6 w-full quick-select-section green">
+      <h3 class="font-semibold text-lg mb-3">Select Directory Quickly:</h3>
+      <div class="flex flex-wrap gap-x-6 gap-y-2 radio-group">
+        <!-- Option for Server Root -->
+        <label class="inline-flex items-center">
+          <input type="radio" name="uploadPathSelect" value="${req.baseDir}" class="form-radio text-green-600 h-4 w-4"
+                 onchange="selectUploadPath(this.value)">
+          <span class="ml-2 text-gray-700">Server Root (${req.baseDir})</span>
+        </label>
+        <!-- Dynamically generated module directory radios -->
+        ${moduleDirectories.map(mod => `
+          <label class="inline-flex items-center">
+            <input type="radio" name="uploadPathSelect" value="${req.baseDir}/${mod.relativePath}" class="form-radio text-green-600 h-4 w-4" onchange="selectUploadPath(this.value)">
+            <span class="ml-2 text-gray-700">${mod.name}</span>
+          </label>
+        `).join('')}
+      </div>
+    </div>
+
+    <!-- Breadcrumb Navigation -->
+    <nav class="text-sm font-medium text-gray-700 mb-4 bg-gray-100 p-3 rounded-md w-full border border-gray-200" aria-label="Breadcrumb">
+      <ol class="list-none p-0 inline-flex" id="breadcrumbs"></ol>
+    </nav>
+
+    <!-- Search/Filter Bar -->
+    <div class="mb-4 w-full">
+      <input type="text" id="searchBar" oninput="filterList()"
+             placeholder="Search directories..."
+             class="w-full" />
+    </div>
+
+    <!-- File List Headers -->
+    <div class="flex font-semibold text-gray-700 border-b-2 border-gray-200 pb-2 mb-2 w-full">
+      <span class="icon w-8"></span>
+      <span class="sortable-header flex-grow" id="sortByName">Name &#9660;</span>
+      <span class="sortable-header w-32 text-right" id="sortBySize">Size &#9660;</span>
+      <span class="sortable-header w-48 text-right" id="sortByDate">Last Modified &#9660;</span>
+    </div>
+
+    <!-- File Browser Content -->
+    <div id="tree-content" class="tree-container w-full">
+      <p class="text-gray-500 text-center py-4">Loading directories...</p>
+    </div>
+
+    <!-- Pagination Controls -->
+    <div class="flex justify-between items-center mt-4 pagination-controls w-full">
+      <button id="prevPage">Previous</button>
+      <span id="pageInfo" class="text-gray-700">Page 1 of 1</span>
+      <button id="nextPage">Next</button>
+    </div>
+
+    <div id="selectedDir" class="font-semibold text-gray-700 mt-6 mb-4 p-3 bg-blue-50 rounded-md border border-blue-100">Selected Directory: </div>
+
+    <form method="POST" enctype="multipart/form-data" action="/upload" class="space-y-4 w-full">
+      <input type="hidden" id="destInput" name="dest" required />
+
+      <label for="file" class="block font-semibold text-gray-800">Select file to upload:</label>
+      <input id="file" type="file" name="file" required
+             class="block w-full" />
+
+      <button type="submit"
+        class="w-full action-button">
+        Upload
+      </button>
+    </form>
+
+    <a href="/home"
+       class="text-blue-600 underline hover:text-blue-800 font-semibold text-center block mt-6">
+        &larr; Back to Main Menu
+    </a>
+  </main>
+
+  <!-- Custom Modal for messages -->
+  <div id="messageModal" class="modal">
+    <div class="modal-content">
+      <span class="close-button" onclick="closeMessageModal()">&times;</span>
+      <p id="message-modal-content" class="text-lg font-semibold"></p>
+      <button onclick="closeMessageModal()" class="mt-4 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 action-button">OK</button>
+    </div>
+  </div>
+</body>
+</html>`);
+});
+
+// --- Handle upload POST (clears selectedModuleDir on success) ----------------------
+app.post('/upload', auth, upload.single('file'), (req, res) => {
+  const dest = req.body.dest;
+  const fileName = req.file ? req.file.originalname : 'N/A';
+  const username = req.clientUsername;
+  const url = req.originalUrl;
+  const EFFECTIVE_BASE_DIR = req.effectiveBaseDir; // Use dynamic effectiveBaseDir
+  const SSH_CONFIG = req.sshConfig; // Use dynamic SSH_CONFIG
+  let remotePath = ''; // Initialize remotePath here
+
+  if (!SSH_CONFIG || !EFFECTIVE_BASE_DIR) {
+    logActivity(username, url, `Upload error: Server configuration not loaded or effective base directory not set for file ${fileName}`);
+    return res.status(500).send(`
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Upload Error</title>
+        <script src="https://cdn.tailwindcss.com"></script>
+        <style>
+          body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0f2f5; /* Light gray background */
+          }
+          main {
+            background-color: #ffffff; /* White background for the main card */
+            border-radius: 12px; /* More rounded corners */
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); /* Soft shadow */
+            padding: 2.5rem; /* Increased padding */
+          }
+          h1 {
+            color: #2c3e50; /* Dark blue-gray for titles */
+            font-weight: 800; /* Extra bold */
+          }
+          .logo {
+            position: fixed;
+            top: 1rem;
+            left: 1rem;
+            width: 170px;
+            z-index: 10;
+          }
+          .logo2 {
+            position: fixed;
+            top: 1rem;
+            right: 1rem;
+            width: 250px;
+            z-index: 10;
+          }
+          .action-button {
+            background-image: linear-gradient(135deg, #3498db 0%, #2980b9 100%); /* Blue gradient */
+            color: #ffffff;
+            padding: 0.75rem 1.5rem;
+            border-radius: 8px;
+            font-weight: 600;
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+            transition: all 0.3s ease;
+            border: none;
+            cursor: pointer;
+          }
+          .action-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 12px rgba(0, 0, 0, 0.15);
+            background-image: linear-gradient(135deg, #2980b9 0%, #3498db 100%); /* Inverted gradient on hover */
+          }
+        </style>
+      </head>
+      <body class="bg-gray-50 min-h-screen flex flex-col items-center justify-center p-6 font-sans">
+        <img src="https://upload.wikimedia.org/wikipedia/commons/5/50/Oracle_logo.svg" alt="Oracle Logo" class="logo" />
+        <img src="/opt/ebs_portal/1/zia.png" alt="Ziauddin Hospital Logo" class="logo2" />
+        <main class="bg-white shadow-lg rounded-lg max-w-md w-full p-8 text-center space-y-4">
+          <h1 class="text-2xl font-bold text-red-600">Configuration Error</h1>
+          <p class="text-gray-600">No valid server or module directory is selected or configured. Please contact support or go back to main menu.</p>
+          <a href="/home" class="block w-full text-blue-600 underline hover:text-blue-800 font-semibold">Main Menu</a>
+        </main>
+      </body>
+      </html>
+    `);
+  }
+
+  const normalizedDest = path.posix.normalize(dest);
+  const normalizedEffectiveBaseDir = path.posix.normalize(EFFECTIVE_BASE_DIR);
+
+  if (!dest || !normalizedDest.startsWith(normalizedEffectiveBaseDir)) {
+    logActivity(username, url, `Attempted upload with invalid destination: ${dest} outside effective base dir ${EFFECTIVE_BASE_DIR} on server ${req.selectedServerName}`);
+    return res.status(400).send('Invalid destination directory');
+  }
+
+  if (!req.file) {
+    logActivity(username, url, `Attempted upload without file selected to ${dest} on server ${req.selectedServerName}`);
+    return res.status(400).send('No file uploaded');
+  }
+
+  const allowedExtensions = ['.fmb', '.rdf'];
+  const uploadedExt = path.extname(req.file.originalname).toLowerCase();
+
+  if (!allowedExtensions.includes(uploadedExt)) {
+    logActivity(username, url, `Attempted upload of forbidden file type "${fileName}" to ${dest} on server ${req.selectedServerName}`);
+    return res.status(400).send('Only .fmb and .rdf files are allowed');
+  }
+
+  const conn = new Client();
+  conn.on('ready', () => {
+    conn.sftp((err, sftp) => {
+      if (err) {
+        logActivity(username, url, `SFTP error during upload of "${fileName}" to "${dest}" on server ${req.selectedServerName}: ${err.message}`);
+        conn.end();
+        return res.status(500).send('SFTP error');
+      }
+
+      remotePath = path.posix.join(dest, req.file.originalname);
+
+      sftp.stat(remotePath, (statErr, stats) => {
+        if (!statErr && stats) {
+          const ext = path.extname(req.file.originalname);
+          const base = path.basename(req.file.originalname, ext);
+          const date = new Date(stats.mtime * 1000); // Convert seconds to milliseconds
+          const timestamp = date.getFullYear().toString() +
+                            (date.getMonth() + 1).toString().padStart(2, '0') +
+                            date.getDate().toString().padStart(2, '0') + '_' +
+                            date.getHours().toString().padStart(2, '0') +
+                            date.getMinutes().toString().padStart(2, '0') +
+                            date.getSeconds().toString().padStart(2, '0');
+
+          const newRemotePath = path.posix.join(dest, `${base}_backup_${timestamp}${ext}`);
+
+          sftp.rename(remotePath, newRemotePath, (renameErr) => {
+            if (renameErr) {
+              logActivity(username, url, `Failed to rename existing file "${remotePath}" during upload of "${fileName}" on server ${req.selectedServerName}: ${renameErr.message}`);
+              conn.end();
+              return res.status(500).send('Failed to rename existing file');
+            }
+            logActivity(username, url, `Backed up existing file "${remotePath}" to "${newRemotePath}" before uploading "${fileName}" on server ${req.selectedServerName}`);
+            uploadFile();
+          });
+        } else {
+          uploadFile();
+        }
+      });
+
+      function uploadFile() {
+        const writeStream = sftp.createWriteStream(remotePath, { flags: 'w', encoding: null });
+
+        writeStream.on('close', () => {
+          conn.end();
+          logActivity(username, url, `Successfully uploaded file "${fileName}" to "${remotePath}" on server ${req.selectedServerName}`);
+          // Clear the selected module directory after successful upload
+          req.session.selectedModuleDir = undefined;
+          // Redirect to home with a success message
+          res.redirect(`/home?message=${encodeURIComponent('File uploaded successfully to: ' + remotePath)}`);
+        });
+
+        writeStream.on('error', (writeErr) => { // Added writeErr parameter
+          conn.end();
+          logActivity(username, url, `Error writing file "${fileName}" to "${remotePath}" during upload on server ${req.selectedServerName}: ${writeErr.message}`);
+          // Redirect to home with an error message
+          res.redirect(`/home?error=${encodeURIComponent('Upload failed: ' + writeErr.message)}`);
+        });
+
+        writeStream.end(req.file.buffer);
+      }
+    });
+  }).on('error', (connErr) => {
+    logActivity(username, url, `SSH connection error during upload setup for "${fileName}" to "${dest}" on server ${req.selectedServerName}: ${connErr.message}`);
+    // Redirect to home with an error message
+    res.redirect(`/home?error=${encodeURIComponent('SSH connection error during upload: ' + connErr.message)}`);
+  }).connect(SSH_CONFIG);
+});
+
+// --- Compile Page Route -------------------------------------------------------
+// Renders the HTML page for compiling Oracle Forms.
+app.get('/compile', auth, (req, res) => {
+  if (!req.sshConfig || !req.effectiveBaseDir) {
+    return res.status(500).send(`
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>${renderCommonHeadAndServerSelect('Error', req)}</head>
+      <body class="bg-gray-50 min-h-screen flex flex-col items-center justify-center p-6 font-sans">
+        <main class="bg-white shadow-lg rounded-lg max-w-md w-full p-8 text-center space-y-4">
+          <h1 class="text-2xl font-bold text-red-600">Configuration Error</h1>
+          <p class="text-gray-600">No valid server or module directory is selected or configured. Please contact support or go back to main menu.</p>
+          <a href="/home" class="block w-full text-blue-600 underline hover:text-blue-800 font-semibold">Main Menu</a>
+        </main>
+      </body>
+      </html>
+    `);
+  }
+  res.send(`
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  ${renderCommonHeadAndServerSelect('Compile Source Form', req, 'max-w-7xl')} <!-- Increased max-width here -->
+  <script>
+    const BASE_DIR = BASE_DIR_GLOBAL; // Use the dynamically set EFFECTIVE_BASE_DIR from the common head
+    const SERVER_ROOT_BASE_DIR = SERVER_ROOT_BASE_DIR_GLOBAL; // The actual server root
+    let currentSourcePath = BASE_DIR;
+    let currentDestPath = SERVER_ROOT_BASE_DIR; 
+    
+    let sourceFileList = [];
+    let filteredSourceList = [];
+    let currentSourcePage = 1;
+    let selectedSourceFile = ''; // This holds the path of the selected .fmb file
+    let selectedSourceElement = null; // To keep track of the selected source file's DOM element
+
+    let destFileList = []; // Only directories will be loaded here
+    let filteredDestList = [];
+    let currentDestPage = 1;
+    let selectedDestDir = ''; // This holds the path of the selected destination directory
+    let selectedDestElement = null; // To keep track of the selected dest directory's DOM element
+
+
+    const itemsPerPage = 10;
+    let sourceSortColumn = 'name';
+    let sourceSortDirection = 'asc';
+    let destSortColumn = 'name';
+    let destSortDirection = 'asc';
+
+    // Function to show a custom modal message (defined in common head)
+    // function showMessage(message) { ... }
+    // function closeMessage() { ... }
+
+    // Utility function to format file size
+    function formatBytes(bytes, decimals = 2) {
+      if (bytes === 0) return '0 Bytes';
+      const k = 1024;
+      const dm = decimals < 0 ? 0 : decimals;
+      const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+    }
+
+    // Generic function to render breadcrumb navigation
+    function renderBreadcrumbs(containerId, currentPathForBreadcrumbs, navigateFn) {
+      const breadcrumbsDiv = document.getElementById(containerId);
+      breadcrumbsDiv.innerHTML = '';
+      
+      // Always add the true server root if the effective BASE_DIR is a sub-directory
+      if (currentPathForBreadcrumbs !== SERVER_ROOT_BASE_DIR) { 
+          const serverRootCrumb = document.createElement('a');
+          serverRootCrumb.href = '#';
+          serverRootCrumb.textContent = 'Server Root';
+          serverRootCrumb.className = 'text-blue-600 hover:underline';
+          serverRootCrumb.onclick = (e) => {
+              e.preventDefault();
+              navigateFn(SERVER_ROOT_BASE_DIR);
+          };
+          breadcrumbsDiv.appendChild(serverRootCrumb);
+
+          const spanSeparator = document.createElement('span');
+          spanSeparator.textContent = ' / ';
+          spanSeparator.className = 'mx-1 text-gray-500';
+          breadcrumbsDiv.appendChild(spanSeparator);
+      }
+
+      let currentCrumbsPath = SERVER_ROOT_BASE_DIR; 
+
+      // Add "Module Root" breadcrumb (which is BASE_DIR) if different from server root
+      if (BASE_DIR !== SERVER_ROOT_BASE_DIR && containerId === 'sourceBreadcrumbs') { 
+        const moduleRootCrumb = document.createElement('a');
+        moduleRootCrumb.href = '#';
+        moduleRootCrumb.textContent = 'Module Root';
+        moduleRootCrumb.className = 'text-blue-600 hover:underline';
+        moduleRootCrumb.onclick = (e) => {
+          e.preventDefault();
+          navigateFn(BASE_DIR);
+        };
+        breadcrumbsDiv.appendChild(moduleRootCrumb);
+
+        const spanSeparator = document.createElement('span');
+        spanSeparator.textContent = ' / ';
+        spanSeparator.className = 'mx-1 text-gray-500';
+        breadcrumbsDiv.appendChild(spanSeparator);
+      }
+
+      // Add other path segments relative to the BASE_DIR (effective module root for source)
+      // For destination, it's relative to SERVER_ROOT_BASE_DIR
+      let pathRelativeToRoot;
+      if (containerId === 'sourceBreadcrumbs') {
+        pathRelativeToRoot = currentPathForBreadcrumbs.substring(BASE_DIR.length);
+      } else { // For destination breadcrumbs
+        pathRelativeToRoot = currentPathForBreadcrumbs.substring(SERVER_ROOT_BASE_DIR.length); // Fixed typo here
+      }
+      const relativeParts = pathRelativeToRoot.split('/').filter(p => p !== '');
+
+
+      for (let i = 0; i < relativeParts.length; i++) {
+        currentCrumbsPath = pathUtils.join(currentCrumbsPath, relativeParts[i]); // Use pathUtils.join
+
+        const spanSeparator = document.createElement('span');
+        spanSeparator.textContent = ' / ';
+        spanSeparator.className = 'mx-1 text-gray-500';
+        breadcrumbsDiv.appendChild(spanSeparator);
+
+        const a = document.createElement('a');
+        a.href = '#';
+        a.textContent = relativeParts[i];
+        a.className = 'text-blue-600 hover:underline';
+
+        const fullPathSegment = currentCrumbsPath; // This is already the full path
+        a.onclick = (e) => {
+          e.preventDefault();
+          navigateFn(fullPathSegment);
+        };
+        breadcrumbsDiv.appendChild(a);
+      }
+    }
+
+    // Generic sort function
+    function sortList(list, column, direction) {
+      list.sort((a, b) => {
+        let valA, valB;
+        if (column === 'name') {
+          valA = a.name.toLowerCase();
+          valB = b.name.toLowerCase();
+        } else if (column === 'size') {
+          valA = a.size;
+          valB = b.size;
+        } else if (column === 'date') {
+          valA = a.mtime;
+          valB = b.mtime;
+        }
+
+        if (valA < valB) return direction === 'asc' ? -1 : 1;
+        if (valA > valB) return direction === 'asc' ? 1 : -1;
+        return 0;
+      });
+    }
+
+    // Source Tree Functions
+    async function navigateSourceTree(path) {
+      // Ensure navigation is always within the SERVER_ROOT_BASE_DIR
+      const normalizedPath = pathUtils.normalize(path); // Use pathUtils.normalize
+      const normalizedServerRoot = pathUtils.normalize(SERVER_ROOT_BASE_DIR); // Use pathUtils.normalize
+      if (!normalizedPath.startsWith(normalizedServerRoot)) {
+          showMessage('Navigation attempted outside the allowed server root directory.');
+          return;
+      }
+      currentSourcePath = path;
+      currentSourcePage = 1;
+      selectedSourceFile = ''; // Clear file selection on navigation
+      document.getElementById('selectedSourceFileDisplay').textContent = 'Selected Source File: None'; // Update display
+      document.getElementById('sourceInput').value = ''; // Clear hidden input
+      if (selectedSourceElement) {
+        selectedSourceElement.classList.remove('selected');
+        selectedSourceElement = null;
+      }
+      document.getElementById('sourceSearchBar').value = ''; // Clear search bar on navigation
+      // Deselect any radio button if navigating manually
+      const radios = document.querySelectorAll('input[name="sourcePathSelect"]');
+      radios.forEach(radio => radio.checked = false);
+      await loadSourceTreeAndRender();
+    }
+
+    function filterSourceList() {
+      const searchTerm = document.getElementById('sourceSearchBar').value.toLowerCase();
+      filteredSourceList = sourceFileList.filter(item => item.name.toLowerCase().includes(searchTerm));
+      currentSourcePage = 1;
+      sortList(filteredSourceList, sourceSortColumn, sourceSortDirection);
+      renderSourceItems();
+    }
+
+    function renderSourceItems() {
+      const container = document.getElementById('sourceTree-content');
+      container.innerHTML = '';
+
+      const startIndex = (currentSourcePage - 1) * itemsPerPage;
+      const endIndex = startIndex + itemsPerPage;
+      const itemsToRender = filteredSourceList.slice(startIndex, endIndex);
+
+      itemsToRender.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'tree-item py-1 border-b border-gray-100 last:border-b-0';
+        if (selectedSourceFile === item.path) {
+            div.classList.add('selected');
+            selectedSourceElement = div;
+        }
+
+        if (item.isDirectory) {
+          div.innerHTML = \`
+            <span class="icon text-blue-500">&#128193;</span>
+            <span class="name text-blue-700 flex-grow" tabindex="0" role="button"
+                  onclick="navigateSourceTree('\${item.path}')"
+                  onkeypress="if(event.key==='Enter'){navigateSourceTree('\${item.path}')}">
+              \${item.name}
+            </span>
+            <span class="size text-gray-600">\${formatBytes(item.size)}</span>
+            <span class="date text-gray-600">\${new Date(item.mtime).toLocaleString()}</span>
+          \`;
+        } else {
+          // Only show .fmb files for compilation source
+          if (item.name.toLowerCase().endsWith('.fmb')) {
+            div.innerHTML = \`
+              <span class="icon text-gray-500">&#128196;</span>
+              <span class="name text-blue-600 flex-grow" tabindex="0" role="button"
+                    onclick="selectSourceFile('\${item.path}', this)"
+                    onkeypress="if(event.key==='Enter'){selectSourceFile('\${item.path}', this)}">
+                \${item.name}
+              </span>
+              <span class="size text-gray-600">\${formatBytes(item.size)}</span>
+              <span class="date text-gray-600">\${new Date(item.mtime).toLocaleString()}</span>
+            \`;
+          } else {
+            return;
+          }
+        }
+        container.appendChild(div);
+      });
+      updateSourcePaginationControls();
+    }
+
+    function selectSourceFile(path, element) {
+      if (selectedSourceElement) {
+          selectedSourceElement.classList.remove('selected');
+      }
+      selectedSourceElement = element.closest('.tree-item');
+      selectedSourceElement.classList.add('selected');
+
+      selectedSourceFile = path;
+      document.getElementById('selectedSourceFileDisplay').textContent = 'Selected Source File: ' + selectedSourceFile;
+      document.getElementById('sourceInput').value = selectedSourceFile;
+      document.getElementById('sourceSearchBar').value = ''; // Clear search bar on selection
+      filterSourceList(); // Re-filter to reset view
+      // Deselect any radio button when a file is selected manually
+      const radios = document.querySelectorAll('input[name="sourcePathSelect"]');
+      radios.forEach(radio => radio.checked = false);
+    }
+
+    // New: Function to handle source path radio button selection
+    async function selectSourcePath(path) {
+        currentSourcePath = path; // The browser will display contents of this path
+        currentSourcePage = 1;
+        selectedSourceFile = ''; // Clear previous file selection, user needs to pick one from the new view
+        document.getElementById('sourceInput').value = ''; // Clear the hidden input for the file itself
+        document.getElementById('selectedSourceFileDisplay').textContent = 'Selected Source File: None'; // Update display
+        if (selectedSourceElement) {
+            selectedSourceElement.classList.remove('selected');
+            selectedSourceElement = null;
+        }
+        document.getElementById('sourceSearchBar').value = ''; // Clear search bar
+        await loadSourceTreeAndRender(); // Load tree for the new path
+    }
+
+
+    function updateSourcePaginationControls() {
+      const prevBtn = document.getElementById('prevSourcePage');
+      const nextBtn = document.getElementById('nextSourcePage');
+      const pageInfo = document.getElementById('sourcePageInfo');
+
+      const totalPages = Math.ceil(filteredSourceList.length / itemsPerPage);
+      pageInfo.textContent = \`Page \${currentSourcePage} of \${totalPages === 0 ? 1 : totalPages}\`;
+
+      prevBtn.disabled = currentSourcePage === 1;
+      nextBtn.disabled = currentSourcePage === totalPages || totalPages === 0;
+    }
+
+    function goToPrevSourcePage() {
+      if (currentSourcePage > 1) {
+        currentSourcePage--;
+        renderSourceItems();
+      }
+    }
+
+    function goToNextSourcePage() {
+      const totalPages = Math.ceil(filteredSourceList.length / itemsPerPage);
+      if (currentSourcePage < totalPages) {
+        currentSourcePage++;
+        renderSourceItems();
+      }
+    }
+
+    async function loadSourceTreeAndRender() {
+      try {
+        const res = await fetch('/api/tree?path=' + encodeURIComponent(currentSourcePath));
+        if (!res.ok) {
+          const errorData = await res.json();
+          showMessage('Failed to load source directory: ' + errorData.error);
+          return;
+        }
+        sourceFileList = await res.json();
+        // Filter for .fmb files and directories
+        sourceFileList = sourceFileList.filter(item => item.isDirectory || item.name.toLowerCase().endsWith('.fmb'));
+        filterSourceList();
+        renderBreadcrumbs('sourceBreadcrumbs', currentSourcePath, navigateSourceTree);
+      } catch (e) {
+        showMessage('Error fetching source directory contents: ' + e.message);
+      }
+    }
+
+    // Destination Tree Functions
+    async function loadDestTreeAndRender() {
+      const container = document.getElementById('destTree-content');
+      try {
+        // Clear previous content/loading message immediately when starting to load
+        container.innerHTML = ''; 
+
+        const res = await fetch('/api/tree?path=' + encodeURIComponent(currentDestPath));
+        if (!res.ok) {
+          const errorData = await res.json(); // Attempt to parse error data
+          // Display error message in the container itself
+          container.innerHTML = '<p class="text-red-600 text-center py-4">Failed to load directories: ' + (errorData.error || res.statusText) + '</p>';
+          showMessage('Failed to load destination directory: ' + (errorData.error || res.statusText));
+          return;
+        }
+        const data = await res.json();
+        destFileList = data.filter(item => item.isDirectory);
+
+        if (destFileList.length === 0) {
+          container.innerHTML = '<p class="text-gray-500 text-center py-4">No directories found in this path.</p>';
+        } else {
+          filterDestList(); // This will call renderDestItems, which also clears the container
+        }
+        renderBreadcrumbs('destBreadcrumbs', currentDestPath, navigateDestTree);
+      } catch (e) {
+        // Clear content and display a general error message if fetch itself fails (e.g., network error)
+        container.innerHTML = '<p class="text-red-600 text-center py-4">Error fetching directory contents: ' + e.message + '</p>';
+        showMessage('Error fetching destination directory contents: ' + e.message);
+      }
+    }
+
+    function navigateDestTree(path) {
+      // Ensure navigation is always within the SERVER_ROOT_BASE_DIR
+      const normalizedPath = pathUtils.normalize(path); // Use pathUtils.normalize
+      const normalizedServerRoot = pathUtils.normalize(SERVER_ROOT_BASE_DIR); // Use pathUtils.normalize
+      if (!normalizedPath.startsWith(normalizedServerRoot)) {
+          showMessage('Navigation attempted outside the allowed server root directory.');
+          return;
+      }
+      currentDestPath = path;
+      currentDestPage = 1;
+      selectedDestDir = ''; // Clear selection on navigation, user needs to re-select
+      document.getElementById('destInput').value = ''; // Clear hidden input
+      document.getElementById('selectedDestDirDisplay').textContent = 'Destination Directory: None'; // Update display
+      if (selectedDestElement) {
+        selectedDestElement.classList.remove('selected');
+        selectedDestElement = null;
+      }
+      document.getElementById('destSearchBar').value = ''; // Clear search bar on navigation
+      // Deselect any radio button if navigating manually
+      const radios = document.querySelectorAll('input[name="destPathSelect"]');
+      radios.forEach(radio => radio.checked = false);
+      loadDestTreeAndRender(); // Recurse with new path
+    }
+
+    function filterDestList() {
+      const searchTerm = document.getElementById('destSearchBar').value.toLowerCase();
+      filteredDestList = destFileList.filter(item => item.name.toLowerCase().includes(searchTerm));
+      currentDestPage = 1;
+      sortList(filteredDestList, destSortColumn, destSortDirection);
+      renderDestItems();
+    }
+
+    function renderDestItems() {
+      const container = document.getElementById('destTree-content');
+      container.innerHTML = ''; // Clear existing items before rendering
+
+      const startIndex = (currentDestPage - 1) * itemsPerPage;
+      const endIndex = startIndex + itemsPerPage;
+      const itemsToRender = filteredDestList.slice(startIndex, endIndex);
+
+      itemsToRender.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'tree-item folder py-1 border-b border-gray-100 last:border-b-0';
+        // Only highlight if this item is the selected destination AND it's a direct child of the current browser path
+        if (selectedDestDir === item.path) {
+            div.classList.add('selected');
+            selectedDestElement = div;
+        }
+
+        if (item.isDirectory) {
+          div.innerHTML = \`
+            <span class="icon text-blue-500">&#128193;</span>
+            <span class="name text-blue-700 flex-grow" tabindex="0" role="button"
+                  onclick="navigateDestTree('\${item.path}')"
+                  onkeypress="if(event.key==='Enter'){navigateDestTree('\${item.path}')}">
+              \${item.name}
+            </span>
+            <button class="ml-auto px-2 py-0.5 bg-green-600 text-white rounded-md text-xs hover:bg-green-700"
+                    onclick="selectDestDirectory('\${item.path}', this)">Select</button>
+            <span class="size text-gray-600">\${formatBytes(item.size)}</span>
+            <span class="date text-gray-600">\${new Date(item.mtime).toLocaleString()}</span>
+          \`;
+        }
+        container.appendChild(div);
+      });
+      updateDestPaginationControls();
+    }
+
+    function selectDestDirectory(path, element) {
+      if (selectedDestElement) {
+          selectedDestElement.classList.remove('selected');
+      }
+      selectedDestElement = element.closest('.tree-item');
+      selectedDestElement.classList.add('selected');
+
+      selectedDestDir = path;
+      document.getElementById('selectedDestDirDisplay').textContent = 'Destination Directory: ' + selectedDestDir;
+      document.getElementById('destInput').value = selectedDestDir;
+      document.getElementById('destSearchBar').value = ''; // Clear search bar on selection
+      filterDestList(); // Re-filter to reset view
+      // Deselect any radio button when a directory is selected manually
+      const radios = document.querySelectorAll('input[name="destPathSelect"]');
+      radios.forEach(radio => radio.checked = false);
+    }
+
+    // New: Function to handle destination path radio button selection
+    async function selectDestPath(path) {
+        selectedDestDir = path; // This is the directory selected for compilation
+        document.getElementById('destInput').value = selectedDestDir;
+        document.getElementById('selectedDestDirDisplay').textContent = 'Destination Directory: ' + selectedDestDir;
+        currentDestPath = path; // The browser will display contents of this path
+        currentDestPage = 1;
+
+        if (selectedDestElement) {
+            selectedDestElement.classList.remove('selected');
+            selectedDestElement = null;
+        }
+        document.getElementById('destSearchBar').value = ''; // Clear search bar
+        await loadDestTreeAndRender(); // Load tree for the new path
+    }
+
+
+    function updateDestPaginationControls() {
+      const prevBtn = document.getElementById('prevDestPage');
+      const nextBtn = document.getElementById('nextDestPage');
+      const pageInfo = document.getElementById('destPageInfo');
+
+      const totalPages = Math.ceil(filteredDestList.length / itemsPerPage);
+      pageInfo.textContent = \`Page \${currentDestPage} of \${totalPages === 0 ? 1 : totalPages}\`;
+
+      prevBtn.disabled = currentDestPage === 1;
+      nextBtn.disabled = currentDestPage === totalPages || totalPages === 0;
+    }
+
+    function goToPrevDestPage() {
+      if (currentDestPage > 1) {
+        currentDestPage--;
+        renderDestItems();
+      }
+    }
+
+    function goToNextDestPage() {
+      const totalPages = Math.ceil(filteredDestList.length / itemsPerPage);
+      if (currentDestPage < totalPages) {
+        currentDestPage++;
+        renderDestItems();
+      }
+    }
+
+
+    // Function to download the compilation log
+    function downloadCompilationLog() {
+      const downloadLogBtn = document.getElementById('downloadLogButton');
+      const logFilePath = downloadLogBtn.dataset.logFilePath;
+      if (logFilePath) {
+          // Open in a new tab to initiate download
+          window.open(\`/download/log?path=\${encodeURIComponent(logFilePath)}\`, '_blank');
+      } else {
+          showMessage('No compilation log available to download.');
+      }
+    }
+
+
+    // Compile button handler
+    async function compile() {
+      const source = document.getElementById('sourceInput').value;
+      const dest = document.getElementById('destInput').value;
+      const downloadLogBtn = document.getElementById('downloadLogButton'); // Get button reference
+
+      // Hide the download button initially for a new compilation attempt
+      downloadLogBtn.style.display = 'none';
+      downloadLogBtn.dataset.logFilePath = ''; // Clear previous log path
+
+      if(!source || !dest) {
+        showMessage('Please select both source file and destination directory.');
+        return;
+      }
+
+      document.getElementById('output').textContent = 'Compiling...';
+      const res = await fetch('/compile', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ source, dest }),
+      });
+      const data = await res.json();
+      if(data.error) {
+        document.getElementById('output').textContent = 'Error: ' + data.error;
+      } else if (data.success) {
+        document.getElementById('output').textContent = 'Compilation Output:\\n' + (data.output || 'No output') + '\\n\\nError Output:\\n' + (data.errorOutput || 'No errors');
+        // If compilation is successful, show the download button and store the log file path
+        if (data.tempLogFile) {
+            downloadLogBtn.dataset.logFilePath = data.tempLogFile;
+            downloadLogBtn.style.display = 'block';
+        }
+      } else {
+        document.getElementById('output').textContent = 'Compilation failed: ' + (data.message || 'Unknown error') + '\\n\\nError Output:\\n' + (data.errorOutput || 'No errors');
+      }
+    }
+
+    // Initial load when DOM is ready
+    document.addEventListener('DOMContentLoaded', () => {
+      // Set initial selected directories based on the first radio button
+      const initialSourceRadio = document.querySelector('input[name="sourcePathSelect"]:checked');
+      if (initialSourceRadio) {
+          selectSourcePath(initialSourceRadio.value); // This will load the source tree
+      } else {
+          loadSourceTreeAndRender(); // Fallback if no radio is checked (shouldn't happen with 'checked')
+      }
+
+      const initialDestRadio = document.querySelector('input[name="destPathSelect"]:checked');
+      if (initialDestRadio) {
+          selectDestPath(initialDestRadio.value); // This will load the dest tree and set selection
+      } else {
+          loadDestTreeAndRender(); // Fallback
+      }
+
+      // Setup sortable headers for Source Tree
+      document.getElementById('sortSourceByName').onclick = () => {
+          sourceSortDirection = (sourceSortColumn === 'name' && sourceSortDirection === 'asc') ? 'desc' : 'asc';
+          sourceSortColumn = 'name';
+          sortList(filteredSourceList, sourceSortColumn, sourceSortDirection);
+          renderSourceItems();
+      };
+      document.getElementById('sortSourceBySize').onclick = () => {
+          sourceSortDirection = (sourceSortColumn === 'size' && sourceSortDirection === 'asc') ? 'desc' : 'asc';
+          sourceSortColumn = 'size';
+          sortList(filteredSourceList, sourceSortColumn, sourceSortDirection);
+          renderSourceItems();
+      };
+      document.getElementById('sortSourceByDate').onclick = () => {
+          sourceSortDirection = (sourceSortColumn === 'date' && sourceSortColumn === 'asc') ? 'desc' : 'asc';
+          sourceSortColumn = 'date';
+          sortList(filteredSourceList, sourceSortColumn, sourceSortDirection);
+          renderSourceItems();
+      };
+
+      // Setup pagination buttons for Source Tree
+      document.getElementById('prevSourcePage').onclick = goToPrevSourcePage;
+      document.getElementById('nextSourcePage').onclick = goToNextSourcePage;
+
+      // Setup sortable headers for Destination Tree
+      document.getElementById('sortDestByName').onclick = () => {
+          destSortDirection = (destSortColumn === 'name' && destSortDirection === 'asc') ? 'desc' : 'asc';
+          destSortColumn = 'name';
+          sortList(filteredDestList, destSortColumn, destSortDirection);
+          renderDestItems();
+      };
+      document.getElementById('sortDestBySize').onclick = () => {
+          destSortDirection = (destDestColumn === 'size' && destSortDirection === 'asc') ? 'desc' : 'asc';
+          destSortColumn = 'size';
+          sortList(filteredDestList, destSortColumn, destSortDirection);
+          renderDestItems();
+      };
+      document.getElementById('sortDestByDate').onclick = () => {
+          destSortDirection = (destSortColumn === 'date' && destSortDirection === 'asc') ? 'desc' : 'asc';
+          destSortColumn = 'date';
+          sortList(filteredDestList, destSortColumn, destSortDirection);
+          renderDestItems();
+      };
+
+      // Setup pagination buttons for Destination Tree
+      document.getElementById('prevDestPage').onclick = goToPrevDestPage;
+      document.getElementById('nextDestPage').onclick = goToNextDestPage;
+    });
+  </script>
+</head>
+<body class="bg-gray-50 min-h-screen flex flex-col items-center p-6 font-sans">
+  ${/* Main content wrapper starts here, opened by renderCommonHeadAndServerSelect */''}
+
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-8 w-full">
+    <section class="bg-white shadow-lg rounded-lg p-6 space-y-4 border border-gray-200">
+      <h2 class="text-2xl font-semibold mb-4 text-gray-800">Select Source File</h2>
+      <!-- MARK: Source Directory Quick Select Section -->
+      <div class="mb-6 w-full quick-select-section">
+        <h3 class="font-semibold text-lg mb-3">Select Source Directory Quickly:</h3>
+        <div class="flex flex-wrap gap-x-6 gap-y-2 radio-group">
+          <!-- Always provide Server Root option -->
+          <label class="inline-flex items-center">
+            <input type="radio" name="sourcePathSelect" value="${req.baseDir}" class="form-radio text-blue-600 h-4 w-4"
+                   onchange="selectSourcePath(this.value)" checked>
+            <span class="ml-2 text-gray-700">Server Root (${req.baseDir})</span>
+          </label>
+          <!-- Dynamically generated source path radios -->
+          ${serverCompileSourcePaths.map(item => `
+            <label class="inline-flex items-center">
+              <input type="radio" name="sourcePathSelect" value="${req.baseDir}/${item.relativePath}" class="form-radio text-blue-600 h-4 w-4" onchange="selectSourcePath(this.value)">
+              <span class="ml-2 text-gray-700">${item.name}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+
+      <div id="selectedSourceFileDisplay" class="mt-2 font-semibold text-gray-700 p-3 bg-blue-50 rounded-md border border-blue-100">Selected Source File: None</div>
+
+      <!-- Breadcrumb Navigation for Source -->
+      <nav class="text-sm font-medium text-gray-700 mb-2 bg-gray-100 p-3 rounded-md w-full border border-gray-200" aria-label="Source Breadcrumb">
+        <ol class="list-none p-0 inline-flex" id="sourceBreadcrumbs"></ol>
+      </nav>
+      <!-- Search/Filter Bar for Source -->
+      <div class="mb-4 w-full">
+        <input type="text" id="sourceSearchBar" oninput="filterSourceList()"
+               placeholder="Search source files..."
+               class="w-full" />
+      </div>
+      <!-- File List Headers for Source -->
+      <div class="flex font-semibold text-gray-700 border-b-2 border-gray-200 pb-2 mb-2 w-full">
+        <span class="icon w-8"></span>
+        <span class="sortable-header flex-grow" id="sortSourceByName">Name &#9660;</span>
+        <span class="sortable-header w-32 text-right" id="sortSourceBySize">Size &#9660;</span>
+        <span class="sortable-header w-48 text-right" id="sortSourceByDate">Last Modified &#9660;</span>
+      </div>
+      <!-- File Browser Content for Source -->
+      <div id="sourceTree-content" class="tree-container w-full">
+        <p class="text-gray-500 text-center py-4">Loading source files...</p>
+      </div>
+      <!-- Pagination Controls for Source -->
+      <div class="flex justify-between items-center mt-4 pagination-controls w-full">
+        <button id="prevSourcePage">Previous</button>
+        <span id="sourcePageInfo" class="text-gray-700">Page 1 of 1</span>
+        <button id="nextSourcePage">Next</button>
+      </div>
+    </section>
+
+    <section class="bg-white shadow-lg rounded-lg p-6 space-y-4 border border-gray-200">
+      <h2 class="text-2xl font-semibold mb-4 text-gray-800">Select Destination Directory</h2>
+      <!-- MARK: Destination Directory Quick Select Section -->
+      <div class="mb-6 w-full quick-select-section green">
+        <h3 class="font-semibold text-lg mb-3">Select Destination Directory Quickly:</h3>
+        <div class="flex flex-wrap gap-x-6 gap-y-2 radio-group">
+          <!-- Always provide Server Root option -->
+          <label class="inline-flex items-center">
+            <input type="radio" name="destPathSelect" value="${req.baseDir}" class="form-radio text-green-600 h-4 w-4"
+                   onchange="selectDestPath(this.value)" checked>
+            <span class="ml-2 text-gray-700">Server Root (${req.baseDir})</span>
+          </label>
+          <!-- Dynamically generated destination path radios -->
+          ${serverCompileDestPaths.map(item => `
+            <label class="inline-flex items-center">
+              <input type="radio" name="destPathSelect" value="${req.baseDir}/${item.relativePath}" class="form-radio text-green-600 h-4 w-4" onchange="selectDestPath(this.value)">
+              <span class="ml-2 text-gray-700">${item.name}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+
+      <div id="selectedDestDirDisplay" class="mt-2 font-semibold text-gray-700 p-3 bg-green-50 rounded-md border border-green-100">Destination Directory: None</div>
+
+      <!-- Breadcrumb Navigation for Destination -->
+      <nav class="text-sm font-medium text-gray-700 mb-2 bg-gray-100 p-3 rounded-md w-full border border-gray-200" aria-label="Destination Breadcrumb">
+        <ol class="list-none p-0 inline-flex" id="destBreadcrumbs"></ol>
+      </nav>
+      <!-- Search/Filter Bar for Destination -->
+      <div class="mb-4 w-full">
+        <input type="text" id="destSearchBar" oninput="filterDestList()"
+               placeholder="Search destination directories..."
+               class="w-full" />
+      </div>
+      <!-- File List Headers for Destination -->
+      <div class="flex font-semibold text-gray-700 border-b-2 border-gray-200 pb-2 mb-2 w-full">
+        <span class="icon w-8"></span>
+        <span class="sortable-header flex-grow" id="sortDestByName">Name &#9660;</span>
+        <span class="sortable-header w-32 text-right" id="sortDestBySize">Size &#9660;</span>
+        <span class="sortable-header w-48 text-right" id="sortDestByDate">Last Modified &#9660;</span>
+      </div>
+      <!-- File Browser Content for Destination -->
+      <div id="destTree-content" class="tree-container w-full">
+        <p class="text-gray-500 text-center py-4">Loading destination directories...</p>
+      </div>
+      <!-- Pagination Controls for Destination -->
+      <div class="flex justify-between items-center mt-4 pagination-controls w-full">
+        <button id="prevDestPage">Previous</button>
+        <span id="destPageInfo" class="text-gray-700">Page 1 of 1</span>
+        <button id="nextDestPage">Next</button>
+      </div>
+    </section>
+  </div>
+
+  <input type="hidden" id="sourceInput" />
+  <input type="hidden" id="destInput" />
+
+  <button
+    onclick="compile()"
+    class="mt-8 w-full md:w-auto px-6 py-3 action-button">
+    Compile
+  </button>
+
+  <!-- New Download Log Button -->
+  <button id="downloadLogButton" style="display: none;"
+    class="mt-4 w-full md:w-auto px-6 py-3 bg-green-600 text-white rounded-md shadow-md font-semibold hover:bg-green-700 focus:outline-none focus:ring-4 focus:ring-green-300 transition action-button"
+    onclick="downloadCompilationLog()">
+    Download Compilation Log
+  </button>
+
+
+  <pre id="output" class="mt-6 bg-gray-900 text-gray-200 p-4 rounded-lg max-h-72 overflow-y-auto font-mono whitespace-pre-wrap w-full"></pre>
+
+  <div class="mt-8 text-center">
+    <a href="/home" class="text-blue-600 underline hover:text-blue-800 font-semibold">Back to Main Menu</a>
+  </div>
+
+  <!-- Generic Message Modal (for alerts) -->
+  <div id="messageModal" class="modal">
+    <div class="modal-content">
+      <span class="close-button" onclick="closeMessageModal()">&times;</span>
+      <p id="message-modal-content" class="text-lg font-semibold"></p>
+      <button onclick="closeMessageModal()" class="mt-4 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 action-button">OK</button>
+    </div>
+  </div>
+</body>
+</html>
+  `);
+});
+
+// --- Compile POST Route (clears selectedModuleDir on success) -------------------------------------------
+app.post('/compile', auth, async (req, res) => {
+  const { source, dest } = req.body;
+  const username = req.clientUsername;
+  const url = req.originalUrl;
+  const BASE_DIR = req.baseDir; // Use dynamic baseDir (actual server root)
+  const EFFECTIVE_BASE_DIR = req.effectiveBaseDir; // Use dynamic effectiveBaseDir for validation
+  const SSH_CONFIG = req.sshConfig; // Use dynamic SSH_CONFIG
+  const APPS_PASSWORD = req.appsPassword; // New: Get APPS password from req object
+  const sourceFileName = path.basename(source || 'N/A');
+  const destDirName = path.basename(dest || 'N/A');
+  let outputFileName = path.posix.join(dest, `${path.basename(source, '.fmb')}.fmx`);
+
+  if (!SSH_CONFIG || !BASE_DIR || !EFFECTIVE_BASE_DIR || !APPS_PASSWORD) { // New: Check for APPS_PASSWORD
+    logActivity(username, url, `Compile error: Server configuration, effective base directory, or APPS password not loaded for source ${sourceFileName}`);
+    return res.status(500).json({ error: 'Server configuration, effective base directory, or APPS password not loaded.' });
+  }
+
+  if (!source || !dest) {
+    logActivity(username, url, `Attempted compile with missing source (${source}) or destination (${dest}) on server ${req.selectedServerName}`);
+    return res.status(400).json({ error: 'Missing source or destination' });
+  }
+  // Validate source against the effectiveBaseDir (module-specific)
+  const normalizedSource = path.posix.normalize(source);
+  const normalizedDest = path.posix.normalize(dest);
+  const normalizedEffectiveBaseDir = path.posix.normalize(EFFECTIVE_BASE_DIR);
+  const normalizedServerBaseDir = path.posix.normalize(BASE_DIR); // Server-wide base
+
+  if (!normalizedSource.startsWith(normalizedEffectiveBaseDir)) {
+    logActivity(username, url, `Attempted compile with invalid source path: ${source} outside effective base dir ${EFFECTIVE_BASE_DIR} on server ${req.selectedServerName}`);
+    return res.status(400).json({ error: `Invalid source path. Must start with ${EFFECTIVE_BASE_DIR}` });
+  }
+
+  // Validate destination against the general server base directory
+  if (!normalizedDest.startsWith(normalizedServerBaseDir)) {
+    logActivity(username, url, `Attempted compile with invalid destination path: ${dest} outside server base dir ${SERVER_BASE_DIR} on server ${req.selectedServerName}`);
+    return res.status(400).json({ error: `Invalid destination path. Must start with ${SERVER_BASE_DIR}` });
+  }
+
+  if (!source.toLowerCase().endsWith('.fmb')) {
+    logActivity(username, url, `Attempted compile of forbidden file type: "${source}" on server ${req.selectedServerName}`);
+    return res.status(400).json({ error: 'Only .fmb files can be compiled.' });
+  }
+
+  const fileName = path.basename(source, '.fmb');
+  const destFile = path.posix.join(dest, `${fileName}.fmx`);
+
+  // Hardcode the environment directory and script name as per your example
+  // This derivation relies on the actual BASE_DIR, not the effectiveBaseDir for modules
+  const envDirPath = BASE_DIR.split('/fs2/EBSapps/appl')[0]; // Derive envDirPath from server's baseDir
+  const envScriptName = 'EBSapps.env';
+  const envScriptArgs = 'run'; // As seen in your example: . ./EBSapps.env run
+
+  // Generate a unique temporary file name for capturing command output on the remote server
+  const tempLogFile = `/tmp/frmcmp_output_${Date.now()}.log`;
+
+  // Removed the cleanupCommand variable and its execution from here
+  const command = `bash -c "
+    set -eo pipefail;
+    echo '--- Starting compilation process ---';
+    source ${envDirPath}/${envScriptName} ${envScriptArgs} && \
+    frmcmp_batch module="${source}" userid="apps/${APPS_PASSWORD}" output_file="${destFile}" module_type=form compile_all=special;
+    echo '--- End of compilation process ---';
+    find /tmp -name 'frmcmp_output_*.log' -mtime +3 -exec rm {} \\;;
+    echo '--- Cleanup old log files complete ---';
+  " > ${tempLogFile} 2>&1; cat ${tempLogFile}`;
+
+  // Log the full command for debugging purposes
+  logActivity(username, url, `Attempting compile with command: ${command} on server ${req.selectedServerName}`);
+
+  try {
+    const output = await new Promise((resolve, reject) => {
+      const conn = new Client();
+      let stdout = '';
+      let stderr = ''; // This will likely remain empty due to 2>&1, but kept for clarity
+
+      conn.on('ready', () => {
+        conn.exec(command, (err, stream) => {
+          if (err) return reject(err);
+
+          stream.on('close', (code, signal) => {
+            conn.end();
+            if (code === 0) {
+              resolve({ stdout, stderr, code });
+            } else {
+              // Even if code is non-zero, all relevant output should now be in stdout
+              reject({ stdout, stderr, code, signal });
+            }
+          });
+
+          stream.on('data', (data) => {
+            stdout += data.toString();
+          });
+
+          stream.stderr.on('data', (data) => {
+            // This part might not receive data due to 2>&1, but good to keep.
+            stderr += data.toString();
+          });
+        });
+      }).on('error', (err) => {
+        reject(err);
+      }).connect(SSH_CONFIG);
+    });
+
+    logActivity(username, url, `Successfully compiled source "${sourceFileName}" to output "${outputFileName}" in "${destDirName}" on server ${req.selectedServerName}`);
+    // Clear the selected module directory after successful compilation
+    req.session.selectedModuleDir = undefined;
+    res.json({
+      success: true,
+      output: output.stdout.trim(), // All command output, including errors, should be here
+      errorOutput: output.stderr.trim(), // This might be empty, but is kept for consistency
+      exitCode: output.code,
+      commandRun: command.trim(),
+      tempLogFile: tempLogFile, // Include the temporary log file path in the response
+    });
+  } catch (err) {
+    const errorDetails = err.message || err.toString();
+    logActivity(username, url, `Failed to compile source "${sourceFileName}" to "${outputFileName}" in "${destDirName}" on server ${req.selectedServerName}: ${errorDetails}\nRaw stdout: ${err.stdout}\nRaw stderr: ${err.stderr}`);
+    
+    // If err is an object with stdout, stderr (rejected from exec), which it should be now.
+    if (err.stdout !== undefined) {
+      return res.status(500).json({
+        success: false,
+        message: 'Compilation failed',
+        output: err.stdout.trim(), // All output, including errors from frmcmp_batch, should be here
+        errorOutput: err.stderr ? err.stderr.trim() : 'No separate stderr (likely redirected to stdout)', // Provide info if stderr is empty due to redirection
+        exitCode: err.code,
+        signal: err.signal,
+        commandRun: command.trim(),
+      });
+    }
+    // Other errors (e.g., SSH connection issues)
+    res.status(500).json({ success: false, message: errorDetails });
+  }
+});
+
+
+// --- New Route for Downloading Compilation Logs ---
+app.get('/download/log', auth, (req, res) => {
+  const logFilePath = req.query.path;
+  const username = req.clientUsername;
+  const url = req.originalUrl;
+  const SSH_CONFIG = req.sshConfig; // Use dynamic SSH_CONFIG
+
+  if (!SSH_CONFIG) {
+    logActivity(username, url, `Download log error: Server configuration not loaded for log file ${logFilePath}`);
+    return res.status(500).send('Server configuration not loaded.');
+  }
+
+  // Basic validation: Ensure the path is a temporary log file to prevent arbitrary file access
+  const normalizedLogFilePath = path.posix.normalize(logFilePath);
+  if (!normalizedLogFilePath.startsWith('/tmp/frmcmp_output_') || !normalizedLogFilePath.endsWith('.log')) {
+    logActivity(username, url, `Attempted unauthorized log file download with invalid path: ${logFilePath} on server ${req.selectedServerName}`);
+    return res.status(400).send('Invalid log file path.');
+  }
+
+  const conn = new Client();
+  conn.on('ready', () => {
+    conn.sftp((err, sftp) => {
+      if (err) {
+        logActivity(username, url, `SFTP error during log download of "${logFilePath}" on server ${req.selectedServerName}: ${err.message}`);
+        conn.end();
+        return res.status(500).send('SFTP error.');
+      }
+
+      const stream = sftp.createReadStream(logFilePath);
+      const fileName = path.basename(logFilePath);
+      res.setHeader('Content-Disposition', `attachment; filename=${fileName}`);
+      res.setHeader('Content-Type', 'text/plain'); // Set content type for log files
+
+      stream.pipe(res);
+
+      stream.on('close', () => {
+        conn.end();
+        logActivity(username, url, `Successfully downloaded log file "${logFilePath}" from server ${req.selectedServerName}.`);
+      });
+
+      stream.on('error', (streamErr) => {
+        conn.end();
+        logActivity(username, url, `Error reading log file "${logFilePath}" during download on server ${req.selectedServerName}: ${streamErr.message}`);
+        res.status(500).send('Error reading log file.');
+      });
+    });
+  }).on('error', (connErr) => {
+    logActivity(username, url, `SSH connection error during log download setup for "${logFilePath}" on server ${req.selectedServerName}: ${connErr.message}`);
+    res.status(500).send('SSH connection error.');
+  }).connect(SSH_CONFIG);
+});
+
+
+// --- Admin Server Management Page ---
+app.get('/admin/servers', isAdminAuth, (req, res) => {
+  res.send(`
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      ${renderCommonHeadAndServerSelect('Manage Remote Servers', req)}
+       <script>
+        // Function to show a custom modal message
+        function showMessage(message) {
+          const modal = document.getElementById('myModal');
+          const modalMessage = document.getElementById('modal-message');
+          modalMessage.textContent = message;
+          modal.style.display = 'flex';
+        }
+
+        // Function to close the custom modal
+        function closeMessage() {
+          const modal = document.getElementById('myModal');
+          modal.style.display = 'none';
+        }
+
+        // Function to show a detailed output modal
+        function showOutputModal(title, output) {
+            document.getElementById('outputModalTitle').textContent = title;
+            document.getElementById('outputModalContent').textContent = output;
+            document.getElementById('outputModal').style.display = 'flex';
+        }
+
+        // Function to close the detailed output modal
+        function closeOutputModal() {
+            document.getElementById('outputModal').style.display = 'none';
+        }
+
+        // Function to add a server
+        async function addServer(event) {
+            event.preventDefault();
+            const form = event.target;
+            const formData = new FormData(form);
+            const serverData = Object.fromEntries(formData.entries());
+
+            try {
+                const response = await fetch('/admin/servers', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(serverData)
+                });
+                const result = await response.json();
+                if (response.ok) {
+                    showMessage(result.message);
+                    form.reset(); // Clear the form
+                    window.location.reload(); // Reload to show new server
+                } else {
+                    showMessage(result.error || 'Failed to add server.');
+                }
+            } catch (error) {
+                console.error('Error adding server:', error);
+                showMessage('An error occurred. Please try again.');
+            }
+        }
+
+        // Function to sync file systems
+        async function syncFileSystems(serverId) {
+            const syncButton = document.getElementById(\`sync-btn-\${serverId}\`);
+            const originalButtonText = syncButton.textContent;
+            syncButton.disabled = true;
+            syncButton.textContent = 'Syncing...';
+            syncButton.classList.add('opacity-75', 'cursor-not-allowed');
+
+            try {
+                const response = await fetch('/api/sync-filesystems', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ serverId })
+                });
+                const result = await response.json();
+                if (response.ok) {
+                    showOutputModal('File System Sync Output', result.output);
+                } else {
+                    showOutputModal('File System Sync Error', result.error || 'Failed to sync file systems.');
+                }
+            } catch (error) {
+                console.error('Error syncing file systems:', error);
+                showOutputModal('File System Sync Error', 'An error occurred during sync. Please check server logs.');
+            } finally {
+                syncButton.textContent = originalButtonText;
+                syncButton.disabled = false;
+                syncButton.classList.remove('opacity-75', 'cursor-not-allowed');
+            }
+	}
+	// Function to remove remote servers
+	async function removeServer(id) {
+  	if (!confirm('Are you sure you want to remove this server?')) return;
+
+ 	 try {
+   	 const response = await fetch('/admin/remove-server', {
+     	 method: 'POST',
+     	 headers: { 'Content-Type': 'application/json' },
+     	 body: JSON.stringify({ id })
+    	});
+    	const result = await response.json();
+   	 if (response.ok) {
+     	 showMessage(result.message);
+     	 window.location.reload(); // Refresh to reflect removal
+   	 } else {
+    	  showMessage(result.error || 'Failed to remove server.');
+  	  }
+ 	 } catch (error) {
+  	  console.error('Error removing server:', error);
+  	  showMessage('An error occurred. Please try again.');
+	  }
+	}
+
+       </script>
+    </head>
+    <body class="bg-gray-50 min-h-screen flex flex-col items-center p-6 font-sans">
+      ${/* Logos are now included by renderCommonHeadAndServerSelect */''}
+
+      <main class="bg-white shadow-lg rounded-lg max-w-2xl w-full p-8 space-y-8">
+        <h1 class="text-3xl font-extrabold text-gray-900 text-center">Manage Remote Servers</h1>
+
+        <section>
+          <h2 class="text-2xl font-semibold mb-4 text-gray-800">Add New Server</h2>
+          <form onsubmit="addServer(event)" class="space-y-4">
+            <div>
+              <label for="name" class="block text-sm font-medium text-gray-700">Server Name:</label>
+              <input type="text" id="name" name="name" required
+                     class="mt-1 block w-full p-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500" />
+            </div>
+            <div>
+              <label for="host" class="block text-sm font-medium text-gray-700">Host:</label>
+              <input type="text" id="host" name="host" required
+                     class="mt-1 block w-full p-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500" />
+            </div>
+            <div>
+              <label for="port" class="block text-sm font-medium text-gray-700">Port:</label>
+              <input type="text" id="port" name="port" required
+                     class="mt-1 block w-full p-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500" />
+            </div>
+            <div>
+              <label for="username" class="block text-sm font-medium text-gray-700">Username:</label>
+              <input type="text" id="username" name="username" required
+                     class="mt-1 block w-full p-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500" />
+            </div>
+            <div>
+              <label for="password" class="block text-sm font-medium text-gray-700">Password:</label>
+              <input type="password" id="password" name="password" required
+                     class="mt-1 block w-full p-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500" />
+            </div>
+            <div>
+              <label for="appsPassword" class="block text-sm font-medium text-gray-700">APPS Password:</label>
+              <input type="password" id="appsPassword" name="appsPassword" required
+                     value="welcome"
+                     class="mt-1 block w-full p-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500" />
+            </div>
+            <div>
+              <label for="envScript" class="block text-sm font-medium text-gray-700">Environment Script Path (e.g., /u02/oracle/PROD/EBSapps.env run):</label>
+              <input type="text" id="envScript" name="envScript" required
+                     value="/u02/oracle/PROD/EBSapps.env run"
+                     class="mt-1 block w-full p-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500" />
+            </div>
+            <button type="submit"
+              class="w-full action-button">
+              Add Server
+            </button>
+          </form>
+        </section>
+
+        <section>
+          <h2 class="text-2xl font-semibold mb-4 text-gray-800">Existing Servers</h2>
+          <div class="bg-gray-100 rounded-md p-4 space-y-4">
+            ${remoteServers.length > 0 ?
+              remoteServers.map(server => `
+                <div class="server-list-item flex flex-col md:flex-row justify-between items-start md:items-center p-3 bg-white rounded-md shadow-sm border border-gray-200">
+                  <div class="mb-2 md:mb-0 md:flex-grow">
+                    <p class="font-bold text-lg">${server.name}</p>
+                    <p class="text-sm text-gray-600">Host: ${server.host}</p>
+                    <p class="text-sm text-gray-600">Post: ${server.port}</p>
+                    <p class="text-sm text-gray-600">User: ${server.username}</p>
+                    <p class="text-sm text-gray-600">APPS Pass: ${'*'.repeat(server.appsPassword.length)}</p>
+                    <p class="text-sm text-gray-600">Env Script: ${server.envScript}</p>
+                    <p class="text-sm text-gray-600">Run FS: ${server.baseDir || 'Not yet determined (select server)'}</p>
+                    <p class="text-sm text-gray-600">Patch FS: ${server.patchFs || 'Not yet determined (select server)'}</p>
+                  </div>
+                  <div class="md:ml-4 flex-shrink-0">
+                    <button id="sync-btn-${server.id}" onclick="syncFileSystems('${server.id}')"
+                            class="px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 action-button text-sm">
+                      Sync File System
+                    </button>
+		    <button onclick="removeServer('${server.id}')" class="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 action-button text-sm">
+                      Remove Server
+  		    </button>
+                  </div>
+
+                </div>
+              `).join('')
+              : '<p class="text-gray-600 text-center">No servers configured yet.</p>'
+            }
+          </div>
+        </section>
+
+        <a href="/home"
+           class="text-blue-600 underline hover:text-blue-800 font-semibold text-center block mt-4">
+            &larr; Back to Main Menu
+        </a>
+      </main>
+
+      <!-- Custom Modal for simple messages -->
+      <div id="myModal" class="modal">
+        <div class="modal-content">
+          <span class="close-button" onclick="closeMessage()">&times;</span>
+          <p id="modal-message" class="text-lg font-semibold"></p>
+          <button onclick="closeMessage()" class="mt-4 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 action-button">OK</button>
+        </div>
+      </div>
+
+      <!-- Custom Modal for detailed output -->
+      <div id="outputModal" class="modal">
+        <div class="modal-content">
+          <span class="close-button" onclick="closeOutputModal()">&times;</span>
+          <h2 id="outputModalTitle" class="text-xl font-bold mb-4"></h2>
+          <pre id="outputModalContent" class="bg-gray-900 text-gray-200 p-4 rounded-lg max-h-72 overflow-y-auto font-mono whitespace-pre-wrap text-left"></pre>
+          <button onclick="closeOutputModal()" class="mt-4 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 action-button">OK</button>
+        </div>
+      </div>
+    </body>
+    </html>
+  `);
+});
+
+
+// --- New Route for selecting module directory ---
+app.post('/admin/servers', isAdminAuth, (req, res) => {
+  const { name, host, port, username, password, envScript, appsPassword } = req.body; // Changed baseDir to envScript
+  const newServer = {
+    id: crypto.randomUUID(),
+    name,
+    host,
+    port,
+    username,
+    password,
+    envScript, // Storing envScript
+    appsPassword // Storing appsPassword
+  };
+  remoteServers.push(newServer);
+  saveServers(remoteServers);
+  logActivity(req.clientUsername, req.originalUrl, `Added new server: ${name} (${host}) with env script: ${envScript}`);
+  res.json({ success: true, message: 'Server added successfully!' });
+});
+// ----------- route to remove added remote servers-----------
+app.post('/admin/remove-server', isAdminAuth, (req, res) => {
+  const { id } = req.body;
+
+  const index = remoteServers.findIndex(s => s.id === id);
+  if (index === -1) {
+    logActivity(req.clientUsername, req.originalUrl, `Failed to remove server: ID ${id} not found`);
+    return res.status(404).json({ success: false, message: 'Server not found.' });
+  }
+
+  const removed = remoteServers.splice(index, 1)[0];
+  saveServers(remoteServers); // Persist updated list
+
+  logActivity(req.clientUsername, req.originalUrl, `Removed server: ${removed.name} (${removed.host})`);
+  res.json({ success: true, message: 'Server removed successfully.' });
+});
+
+// --- New API endpoint for File System Sync ---
+app.post('/api/sync-filesystems', isAdminAuth, async (req, res) => {
+  const { serverId } = req.body;
+  const username = req.clientUsername;
+  const url = req.originalUrl;
+
+  const server = remoteServers.find(s => s.id === serverId);
+
+  if (!server) {
+    logActivity(username, url, `Sync error: Server with ID ${serverId} not found.`);
+    return res.status(404).json({ error: 'Server not found.' });
+  }
+
+  if (!server.envScript) {
+    logActivity(username, url, `Sync error: No environment script configured for server ${server.name} (ID: ${serverId}).`);
+    return res.status(400).json({ error: 'No environment script configured for this server.' });
+  }
+
+  const sshConfig = {
+    host: server.host,
+    port: server.port || 22,
+    username: server.username,
+    password: server.password,
+  };
+
+  try {
+    const { runFs, patchFs } = await getRemoteFileSystems(sshConfig, server.envScript);
+
+    if (!runFs || !patchFs) {
+      logActivity(username, url, `Sync error: Could not determine RUN or PATCH file systems from env script for server ${server.name} (ID: ${serverId}).`);
+      return res.status(500).json({ error: 'Could not determine RUN or PATCH file systems from environment script.' });
+    }
+
+    // rsync command: -a (archive mode), -v (verbose), -z (compress), --delete (delete extraneous files)
+    // Note: Trailing slashes on source and destination are crucial for rsync behavior.
+    // Source: runFs/ (syncs contents of runFs)
+    // Destination: patchFs/ (syncs into patchFs)
+    const rsyncCommand = `rsync -av ${runFs}/ ${patchFs}/`;
+
+    logActivity(username, url, `Attempting file system sync for server ${server.name} (ID: ${serverId}) with command: ${rsyncCommand}`);
+
+    const rsyncOutput = await sshExec(rsyncCommand, sshConfig);
+
+    logActivity(username, url, `Successfully synced file systems for server ${server.name} (ID: ${serverId}). Output: ${rsyncOutput}`);
+    res.json({ success: true, message: 'File systems synced successfully.', output: rsyncOutput });
+
+  } catch (error) {
+    const errorMessage = error.message || 'Unknown error during sync.';
+    logActivity(username, url, `Failed to sync file systems for server ${server.name} (ID: ${serverId}): ${errorMessage}`);
+    res.status(500).json({ error: `Failed to sync file systems: ${errorMessage}` });
+  }
+});
+
+
+// --- New Route for selecting module directory ---
+app.get('/custom-tops', auth, (req, res) => {
+  if (!req.sshConfig || !req.baseDir) {
+    return res.status(500).send(`
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>${renderCommonHeadAndServerSelect('Error', req)}</head>
+      <body class="bg-gray-50 min-h-screen flex flex-col items-center justify-center p-6 font-sans">
+        <main class="bg-white shadow-lg rounded-lg max-w-md w-full p-8 text-center space-y-4">
+          <h1 class="text-2xl font-bold text-red-600">Configuration Error</h1>
+          <p class="text-gray-600">No valid server is selected. Please select a server first.</p>
+          <a href="/home" class="block w-full text-blue-600 underline hover:text-blue-800 font-semibold">Main Menu</a>
+        </main>
+      </body>
+      </html>
+    `);
+  }
+
+  const selectedModulePath = req.session.selectedModuleDir || ''; // Get current selection for radio button
+  const currentServerBaseDir = req.baseDir; // The actual base directory of the selected server
+
+  res.send(`
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      ${renderCommonHeadAndServerSelect('Select Module Directory', req)}
+      <script>
+        const SELECTED_MODULE_DIR_FROM_SESSION = "${selectedModulePath}";
+        const SERVER_BASE_DIR = "${currentServerBaseDir}"; // The base directory of the currently selected server
+
+        // Function to show a custom modal message (defined in common head)
+        // function showMessage(message) { ... }
+        // function closeMessageModal() { ... }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            // Pre-select the radio button if a module directory is already set in the session
+            if (SELECTED_MODULE_DIR_FROM_SESSION) {
+                const radio = document.querySelector(\`input[name="moduleDir"][value="\${SELECTED_MODULE_DIR_FROM_SESSION}"]\`);
+                if (radio) {
+                    radio.checked = true;
+                } else {
+                    // If the previously selected module directory is not in the list, default to no selection
+                    // Or consider adding an option for "Custom Path"
+                    console.warn('Previously selected module directory not found in the list. Defaulting to server root.');
+                    const serverRootRadio = document.querySelector('input[name="moduleDir"][value=""]');
+                    if (serverRootRadio) {
+                        serverRootRadio.checked = true;
+                    }
+                }
+            } else {
+                // If no module is selected, ensure the 'Server Root' option is checked by default
+                const serverRootRadio = document.querySelector('input[name="moduleDir"][value=""]');
+                if (serverRootRadio) {
+                    serverRootRadio.checked = true;
+                }
+            }
+        });
+
+        async function selectModuleAndRedirect(action) {
+            const selectedRadio = document.querySelector('input[name="moduleDir"]:checked');
+            let modulePath = '';
+            if (selectedRadio) {
+                modulePath = selectedRadio.value;
+            }
+
+            try {
+                const response = await fetch('/api/select-module-dir', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ modulePath: modulePath }),
+                });
+                const result = await response.json();
+                if (result.success) {
+                    // Redirect based on action
+                    if (action === 'download') {
+                        window.location.href = '/download';
+                    } else if (action === 'upload') {
+                        window.location.href = '/upload';
+                    } else if (action === 'compile') {
+                        window.location.href = '/compile';
+                    }
+                } else {
+                    showMessage(result.error || 'Failed to select module directory.');
+                }
+            } catch (error) {
+                console.error('Error selecting module directory:', error);
+                showMessage('An error occurred while selecting the module directory.');
+            }
+        }
+async function addModuleDir() {
+  const id = document.getElementById('modId').value.trim();
+  const name = document.getElementById('modName').value.trim();
+  const relativePath = document.getElementById('modPath').value.trim();
+  const res = await fetch('/api/module-dir/add', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, name, relativePath })
+  });
+  const result = await res.json();
+  showMessage(result.success ? 'Module added!' : result.error);
+  if (result.success) location.reload();
+}
+
+async function editModuleDir() {
+  const id = document.getElementById('modId').value.trim();
+  const name = document.getElementById('modName').value.trim();
+  const relativePath = document.getElementById('modPath').value.trim();
+  const res = await fetch('/api/module-dir/edit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, name, relativePath })
+  });
+  const result = await res.json();
+  showMessage(result.success ? 'Module updated!' : result.error);
+  if (result.success) location.reload();
+}
+
+async function deleteModuleDir() {
+  const id = document.getElementById('modId').value.trim();
+  const res = await fetch('/api/module-dir/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id })
+  });
+  const result = await res.json();
+  showMessage(result.success ? 'Module deleted!' : result.error);
+  if (result.success) location.reload();
+}
+
+      </script>
+    </head>
+    <body class="bg-gray-50 min-h-screen flex flex-col items-center p-6 font-sans">
+      ${/* Main content wrapper starts here, opened by renderCommonHeadAndServerSelect */''}
+      <h1 class="text-3xl font-extrabold text-gray-900 text-center mb-6">Select Module Directory</h1>
+
+        <p class="text-gray-700 mb-6 text-center">Choose a specific module directory for your operations. This will set the root for browsing files on the remote server.</p>
+
+        <div class="space-y-4 radio-group quick-select-section">
+          <!-- Option for Server Root -->
+          <div class="flex items-center">
+            <input type="radio" id="moduleRoot" name="moduleDir" value="" class="form-radio text-blue-600 h-5 w-5" />
+            <label for="moduleRoot" class="ml-3 text-lg font-medium text-gray-800">Server Root (${req.baseDir})</label>
+          </div>
+          ${moduleDirectories.map(mod => `
+            <div class="flex items-center">
+              <input type="radio" id="module-${mod.id}" name="moduleDir" value="${mod.relativePath}" class="form-radio text-blue-600 h-5 w-5" />
+              <label for="module-${mod.id}" class="ml-3 text-lg font-medium text-gray-800">${mod.name} (${mod.relativePath})</label>
+            </div>
+          `).join('')}
+        </div>
+${req.session.username === 'admin' ? `
+  <section class="mt-8">
+    <h2 class="text-xl font-bold text-gray-800 mb-4">Manage Module Directories</h2>
+    <form id="moduleDirForm" class="space-y-4">
+      <input type="text" id="modId" placeholder="ID" class="w-full p-2 border rounded" required />
+      <input type="text" id="modName" placeholder="Name" class="w-full p-2 border rounded" required />
+      <input type="text" id="modPath" placeholder="Relative Path" class="w-full p-2 border rounded" required />
+      <div class="flex space-x-2">
+        <button type="button" onclick="addModuleDir()" class="action-button">Add</button>
+        <button type="button" onclick="editModuleDir()" class="action-button bg-yellow-500 hover:bg-yellow-600">Edit</button>
+        <button type="button" onclick="deleteModuleDir()" class="action-button bg-red-500 hover:bg-red-600">Delete</button>
+      </div>
+    </form>
+  </section>
+` : ''}
+
+        <div class="flex flex-col space-y-4 mt-8 w-full">
+          <button onclick="selectModuleAndRedirect('download')"
+                  class="w-full action-button">
+            Continue to Download
+          </button>
+          <button onclick="selectModuleAndRedirect('upload')"
+                  class="w-full action-button">
+            Continue to Upload
+          </button>
+          <button onclick="selectModuleAndRedirect('compile')"
+                  class="w-full action-button">
+            Continue to Compile
+          </button>
+        </div>
+
+        <a href="/home"
+           class="text-blue-600 underline hover:text-blue-800 font-semibold text-center block mt-6">
+            &larr; Back to Main Menu
+        </a>
+      </main>
+
+<script>
+  document.getElementById('moduleDirForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const formData = new FormData(e.target);
+    const payload = Object.fromEntries(formData.entries());
+
+    const res = await fetch('/api/module-directories/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const result = await res.json();
+    alert(result.message || result.error);
+    location.reload();
+  });
+</script>
+
+      <!-- Generic Message Modal (for alerts) -->
+      <div id="messageModal" class="modal">
+        <div class="modal-content">
+          <span class="close-button" onclick="closeMessageModal()">&times;</span>
+          <p id="message-modal-content" class="text-lg font-semibold"></p>
+          <button onclick="closeMessageModal()" class="mt-4 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 action-button">OK</button>
+        </div>
+      </div>
+    </body>
+    </html>
+  `);
+});
+
+
+// --- Start server ---
+app.listen(PORT, () => {
+  console.log(`Server running at http://localhost:${PORT}/login`);
+});
